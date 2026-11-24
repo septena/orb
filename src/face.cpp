@@ -11,6 +11,7 @@
 
 #include "board_display.h"
 #include "config.h"
+#include "icon.h"
 #include "text.h"
 
 static constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
@@ -434,6 +435,22 @@ static void drawCentered(const char *title, const char *l1, const char *l2, cons
   if (foot && foot[0]) txtWrapped(inter_small, foot, CX - 140, y + 26, 280, 18, FAINT, 3, true);
 }
 
+// The boot screen: the Septena dial, with what the orb is doing under it.
+static void drawBoot(const char *status, const char *foot) {
+  uint16_t *fb = gfx->fb();
+  const int16_t x0 = CX - ICON_SIZE / 2, y0 = CY - 34 - ICON_SIZE / 2;
+  for (int16_t y = 0; y < ICON_SIZE; y++)
+    for (int16_t x = 0; x < ICON_SIZE; x++) {
+      const uint32_t i = (uint32_t)y * ICON_SIZE + x;
+      const uint8_t a = iconAlpha[i];
+      if (!a) continue;
+      uint16_t &dst = fb[(uint32_t)(y0 + y) * SCR_W + (x0 + x)];
+      dst = blend565(dst, icon565[i], a);
+    }
+  if (status && status[0]) txtCenter(inter_body, status, CX, CY + 124, MUTED);
+  if (foot && foot[0]) txtCenter(inter_small, foot, CX, CY + 150, FAINT, 1);
+}
+
 void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
   gfx->clear(BLACK);
   switch (s.state) {
@@ -443,19 +460,20 @@ void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
                    INK);
       return;
     case NET_PAIRING:
-      if (!s.pairCode[0]) { drawCentered("Septena", "Getting a sign-in code", "", "", "", INK); return; }
+      if (!s.pairCode[0]) { drawBoot("Getting a sign-in code", ""); return; }
       drawCentered("Sign in", "In Septena, open Settings,", "then Approve a sign-in:", s.pairCode,
                    "The code changes every ten minutes.", INK);
       return;
     case NET_CONNECTING:
-      drawCentered("Septena", "Joining Wi-Fi", "", "", "Hold BOOT for 5 s for Wi-Fi setup.", INK);
+      drawBoot("Joining Wi-Fi", "Hold BOOT 5 s for Wi-Fi setup");
       return;
     case NET_NO_TIME:
-      drawCentered("Septena", "Setting the clock", "", "", "", INK);
+      drawBoot("Setting the clock", "");
       return;
     default:
       break;
   }
+  if (!s.fetchedMs) { drawBoot(s.state == NET_OFFLINE ? "Offline" : "Loading Today", ""); return; }
   if (ui.screen == SCREEN_TASK && ui.sel >= 0 && ui.sel < s.count) drawTask(s, ui, ms);
   else drawHome(s, ui, ms);
 }
