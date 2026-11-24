@@ -81,8 +81,7 @@ void faceBegin() {
 // ---------------- Layout ----------------
 
 // Equal slots with equal gaps, starting at the top.
-static void layout(const Snapshot &s, float *a0, float *a1) {
-  const uint8_t n = s.count;
+static void layout(uint8_t n, float *a0, float *a1) {
   if (!n) return;
   const float gap = n > 24 ? 0.004f : 0.008f;
   const float span = 1.0f / n - gap;
@@ -92,13 +91,13 @@ static void layout(const Snapshot &s, float *a0, float *a1) {
   }
 }
 
-static void buildSegments(const Snapshot &s) {
-  if (segSeq == s.seq) return;
-  segSeq = s.seq;
+static void buildSegments(uint8_t n) {
+  if (segSeq == n) return;
+  segSeq = n;
   memset(segAt, -1, sizeof(segAt));
   float a0[MAX_TASKS], a1[MAX_TASKS];
-  layout(s, a0, a1);
-  for (uint8_t i = 0; i < s.count; i++) {
+  layout(n, a0, a1);
+  for (uint8_t i = 0; i < n; i++) {
     const int32_t b0 = (int32_t)ceilf(a0[i] * BUCKETS), b1 = (int32_t)floorf(a1[i] * BUCKETS);
     for (int32_t b = b0; b <= b1 && b < BUCKETS; b++) if (b >= 0) segAt[b] = (int8_t)i;
   }
@@ -113,14 +112,14 @@ bool faceInRing(int16_t x, int16_t y) {
 }
 bool faceInCenter(int16_t x, int16_t y) { return faceRadius(x, y) < RING_IN - 30; }
 
-int16_t faceSegmentAt(const Snapshot &s, int16_t x, int16_t y) {
-  if (!s.count) return -1;
+int16_t faceSegmentAt(uint8_t n, int16_t x, int16_t y) {
+  if (!n) return -1;
   float a0[MAX_TASKS], a1[MAX_TASKS];
-  layout(s, a0, a1);
+  layout(n, a0, a1);
   const float t = angleOf(x - CX, y - CY) / 65536.0f;
   int16_t best = -1;
   float bestD = 2;
-  for (uint8_t i = 0; i < s.count; i++) {
+  for (uint8_t i = 0; i < n; i++) {
     float d = fabsf(t - (a0[i] + a1[i]) / 2);
     if (d > 0.5f) d = 1 - d;
     if (d < bestD) { bestD = d; best = i; }
@@ -198,31 +197,68 @@ static void drawStar(float cx, float cy, float r, uint16_t col) {
   }
 }
 
-static void drawRing(const Snapshot &s, const UiState &ui, bool showProgress, uint32_t ms) {
-  if (!px) return;
-  buildSegments(s);
+// How one ring segment looks. Every screen builds these and drawRing draws.
+struct SegStyle {
+  uint16_t color;
+  bool hollow;          // an empty box (open); otherwise filled
+  float fill;           // hollow only: fill from the inner edge, 0..1
+  bool breathe;         // Review: the fill pulses
+  bool star;            // the mark is a star, not a dot
+  uint16_t mark;        // mark color, 0 = none
+};
+
+static SegStyle styleOf(const Snapshot &s, const OrbTask &t) {
+  SegStyle st = {segColor(s, t), segHollow(t), 0, t.review && !t.done, t.starred, 0};
+  const Mark m = markOf(s, t);
+  if (m != MARK_NONE) st.mark = markColor(m);
+  return st;
+}
+
+static void drawMark(float mx, float my, bool star, uint16_t c) {
+  if (star) {
+    drawStar(mx, my, 11.5f, BLACK);
+    drawStar(mx, my, 9.0f, c);
+    return;
+  }
   uint16_t *fb = gfx->fb();
-  const bool dim = ui.screen == SCREEN_TASK;
+  for (uint8_t pass = 0; pass < 2; pass++) {
+    const float rad = pass ? MARK_DOT : MARK_DOT + 2.2f;
+    const uint16_t col = pass ? c : BLACK;
+    for (int16_t y = (int16_t)(my - 8); y <= (int16_t)(my + 8); y++)
+      for (int16_t x = (int16_t)(mx - 8); x <= (int16_t)(mx + 8); x++) {
+        const float al = rad + 0.5f - hypotf(x + 0.5f - mx, y + 0.5f - my);
+        if (al <= 0) continue;
+        uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
+        dst = blend565(dst, col, al >= 1 ? 255 : (uint8_t)(al * 255));
+      }
+  }
+}
+
+// sel >= 0 marks that segment and dims the others. progress >= 0 draws the
+// hold ring inside, filled to that fraction.
+static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress, uint16_t progCol,
+                     uint32_t ms) {
+  if (!px) return;
+  buildSegments(n);
+  uint16_t *fb = gfx->fb();
+  const bool dim = sel >= 0;
   uint16_t colors[MAX_TASKS];
-  for (uint8_t i = 0; i < s.count; i++) {
-    uint16_t c = segColor(s, s.tasks[i]);
-    if (s.tasks[i].review && !s.tasks[i].done) {
-      // Review breathes, slowly.
-      const float p = 0.6f + 0.4f * (0.5f + 0.5f * sinf(ms / 600.0f));
-      c = blend565(BLACK, c, (uint8_t)(p * 200));
-    }
-    if (dim && i != ui.sel) c = blend565(BLACK, c, 90);
+  const float breath = 0.6f + 0.4f * (0.5f + 0.5f * sinf(ms / 600.0f));
+  for (uint8_t i = 0; i < n; i++) {
+    uint16_t c = st[i].color;
+    if (st[i].breathe) c = blend565(BLACK, c, (uint8_t)(breath * 200));
+    if (dim && i != sel) c = blend565(BLACK, c, 90);
     colors[i] = c;
   }
-  const uint16_t progAng = (uint16_t)(fminf(ui.hold, 0.9999f) * 65536.0f);
+  const uint16_t progAng = (uint16_t)(fminf(progress > 0 ? progress : 0, 0.9999f) * 65536.0f);
   float a0[MAX_TASKS], a1[MAX_TASKS];
-  layout(s, a0, a1);
+  layout(n, a0, a1);
   for (uint32_t k = 0; k < pxCount; k++) {
     const RingPx &p = px[k];
     const float r = p.r16 / 16.0f;
     if (r >= RING_IN - 1 && r <= RING_OUT + 1) {
       const int8_t seg = segAt[p.ang * BUCKETS >> 16];
-      if (seg < 0 || seg >= s.count) continue;
+      if (seg < 0 || seg >= n) continue;
       // Distance in px from the segment's two radial sides, along the arc.
       const float turn = p.ang / 65536.0f;
       const float arc = 2 * (float)M_PI * r;
@@ -230,9 +266,8 @@ static void drawRing(const Snapshot &s, const UiState &ui, bool showProgress, ui
       const uint8_t aR = edgeAlpha(r, RING_IN, RING_OUT);
       const uint8_t aA = edgeAlpha(dS < dE ? dS : dE, 0, 1e6f);
       uint8_t a = aR < aA ? aR : aA;
-      const OrbTask &t = s.tasks[seg];
-      if (segHollow(t)) {
-        // An open task is an empty box: all four sides, like a checkbox.
+      if (st[seg].hollow) {
+        // An empty box: all four sides, like a checkbox.
         uint8_t o = edgeAlpha(r, RING_IN, RING_IN + HOLLOW);
         const uint8_t o2 = edgeAlpha(r, RING_OUT - HOLLOW, RING_OUT);
         const uint8_t o3 = edgeAlpha(dS, 0, HOLLOW);
@@ -240,48 +275,57 @@ static void drawRing(const Snapshot &s, const UiState &ui, bool showProgress, ui
         if (o2 > o) o = o2;
         if (o3 > o) o = o3;
         if (o4 > o) o = o4;
+        // Week: part of the box fills from the inside out.
+        if (st[seg].fill > 0) {
+          const float top = RING_IN + st[seg].fill * (RING_OUT - RING_IN);
+          const uint8_t f = edgeAlpha(r, RING_IN, top);
+          if (f > o) o = f;
+        }
         if (o < a) a = o;
       }
       if (a) fb[p.idx] = blend565(fb[p.idx], colors[seg], a);
     } else if (r >= SEL_IN - 1 && r <= SEL_OUT + 1) {
-      if (ui.sel < 0 || ui.screen != SCREEN_TASK) continue;
+      if (sel < 0) continue;
       const int8_t seg = segAt[p.ang * BUCKETS >> 16];
-      if (seg != ui.sel) continue;
+      if (seg != sel) continue;
       const uint8_t a = edgeAlpha(r, SEL_IN, SEL_OUT);
       if (a) fb[p.idx] = blend565(fb[p.idx], INK, a);
-    } else if (showProgress && r >= PROG_IN - 1 && r <= PROG_OUT + 1) {
+    } else if (progress >= 0 && r >= PROG_IN - 1 && r <= PROG_OUT + 1) {
       const uint8_t a = edgeAlpha(r, PROG_IN, PROG_OUT);
       if (!a) continue;
-      const uint16_t c = (ui.hold > 0 && p.ang <= progAng) ? s.accent : TRACK;
+      const uint16_t c = (progress > 0 && p.ang <= progAng) ? progCol : TRACK;
       fb[p.idx] = blend565(fb[p.idx], c, a);
     }
   }
-  // A mark on the segment itself: a star for starred, a dot for overdue or
-  // due today, in the urgency color, over a black halo so it reads on any fill.
-  for (uint8_t i = 0; i < s.count; i++) {
-    const Mark m = markOf(s, s.tasks[i]);
-    if (m == MARK_NONE) continue;
-    uint16_t c = markColor(m);
-    if (dim && i != ui.sel) c = blend565(BLACK, c, 110);
+  // Marks sit on the segment: a star or a dot, over a black halo.
+  for (uint8_t i = 0; i < n; i++) {
+    if (!st[i].mark) continue;
+    uint16_t c = st[i].mark;
+    if (dim && i != sel) c = blend565(BLACK, c, 110);
     const float t = (a0[i] + a1[i]) / 2 * 2 * (float)M_PI;
-    const float mx = CX + sinf(t) * MARK_R, my = CY - cosf(t) * MARK_R;
-    // A starred task gets a star, in its urgency color; others a dot.
-    if (s.tasks[i].starred) {
-      drawStar(mx, my, 11.5f, BLACK);
-      drawStar(mx, my, 9.0f, c);
-      continue;
-    }
-    for (uint8_t pass = 0; pass < 2; pass++) {
-      const float rad = pass ? MARK_DOT : MARK_DOT + 2.2f;
-      const uint16_t col = pass ? c : BLACK;
-      for (int16_t y = (int16_t)(my - 8); y <= (int16_t)(my + 8); y++)
-        for (int16_t x = (int16_t)(mx - 8); x <= (int16_t)(mx + 8); x++) {
-          const float al = rad + 0.5f - hypotf(x + 0.5f - mx, y + 0.5f - my);
-          if (al <= 0) continue;
-          uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
-          dst = blend565(dst, col, al >= 1 ? 255 : (uint8_t)(al * 255));
-        }
-    }
+    drawMark(CX + sinf(t) * MARK_R, CY - cosf(t) * MARK_R, st[i].star, c);
+  }
+}
+
+static void drawTodayRing(const Snapshot &s, int16_t sel, float progress, uint32_t ms) {
+  static SegStyle st[MAX_TASKS];
+  for (uint8_t i = 0; i < s.count; i++) st[i] = styleOf(s, s.tasks[i]);
+  drawRing(st, s.count, sel, progress, s.accent, ms);
+}
+
+// Four dots at the bottom: which screen this is.
+static void drawPager(View v) {
+  for (uint8_t i = 0; i < VIEW_COUNT; i++) {
+    const float x = CX + (i - (VIEW_COUNT - 1) / 2.0f) * 14, y = CY + 172;
+    uint16_t *fb = gfx->fb();
+    const uint16_t c = i == v ? INK : FAINT;
+    for (int16_t py = (int16_t)(y - 4); py <= (int16_t)(y + 4); py++)
+      for (int16_t pxl = (int16_t)(x - 4); pxl <= (int16_t)(x + 4); pxl++) {
+        const float al = 3.0f + 0.5f - hypotf(pxl + 0.5f - x, py + 0.5f - y);
+        if (al <= 0) continue;
+        uint16_t &dst = fb[(uint32_t)py * SCR_W + pxl];
+        dst = blend565(dst, c, al >= 1 ? 255 : (uint8_t)(al * 255));
+      }
   }
 }
 
@@ -320,10 +364,10 @@ static void drawStatusLine(const Snapshot &s, const UiState &ui, uint32_t ms) {
 }
 
 static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
-  drawRing(s, ui, false, ms);
+  drawTodayRing(s, -1, -1, ms);
   char clock[8];
   clockText(clock, sizeof(clock));
-  txtCenter(inter_clock, clock, CX, CY - 92, INK);
+  txtCenter(inter_title, clock, CX, CY - 96, MUTED);
   if (!s.fetchedMs) {
     txtCenter(inter_title, "Septena", CX, CY + 30, MUTED);
     drawStatusLine(s, ui, ms);
@@ -375,7 +419,7 @@ static void shortDate(const char *ymd, char *out, size_t cap) {
 
 static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
   const OrbTask &t = s.tasks[ui.sel];
-  drawRing(s, ui, !t.done, ms);
+  drawTodayRing(s, ui.sel, t.done ? -1 : ui.hold, ms);
 
   char label[64];
   upper(t.inbox ? "Inbox" : t.area, label, sizeof(label));
@@ -384,8 +428,8 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
 
   const char *note = "";
   if (t.review)
-    for (uint8_t i = 0; i < s.noteCount; i++)
-      if (strcmp(s.notes[i].id, t.id) == 0) note = s.notes[i].text;
+    for (uint8_t i = 0; i < s.reviewN; i++)
+      if (strcmp(s.review[i].t.id, t.id) == 0) note = s.review[i].note;
 
   // Title: up to three lines, centered in the circle's chord.
   int16_t lines = 0;
@@ -424,6 +468,127 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (hint[0]) txtCenter(inter_small, hint, CX, CY + 110, ui.hold > 0 ? s.accent : FAINT, 1);
 }
 
+static const char *WEEKDAYS[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+
+static void dayName(const char *ymd, char *out, size_t cap) {
+  int y = 0, m = 0, d = 0;
+  sscanf(ymd, "%d-%d-%d", &y, &m, &d);
+  struct tm t = {};
+  t.tm_year = y - 1900;
+  t.tm_mon = m - 1;
+  t.tm_mday = d;
+  t.tm_hour = 12;
+  t.tm_isdst = -1;
+  mktime(&t);
+  snprintf(out, cap, "%s %d %s", WEEKDAYS[t.tm_wday], d, (m >= 1 && m <= 12) ? MONTHS[m - 1] : "");
+}
+
+// Week ahead: seven boxes from tomorrow, each filled by how full that day is,
+// a red dot on a day with a deadline. The middle shows the chosen day.
+static void drawWeek(const Snapshot &s, const UiState &ui, uint32_t ms) {
+  if (!s.weekValid) {
+    txtCenter(inter_title, "Week ahead", CX, CY - 10, INK);
+    txtCenter(inter_body, "Loading", CX, CY + 24, MUTED);
+    return;
+  }
+  uint8_t most = 1;
+  for (uint8_t k = 0; k < 7; k++) if (s.week[k].count > most) most = s.week[k].count;
+  SegStyle st[7];
+  for (uint8_t k = 0; k < 7; k++) {
+    const WeekDay &w = s.week[k];
+    st[k] = {s.accent, true, w.count ? 0.15f + 0.85f * w.count / most : 0, false, false,
+             (uint16_t)(w.due ? OVERDUE : 0)};
+  }
+  const int16_t sel = ui.weekSel >= 0 && ui.weekSel < 7 ? ui.weekSel : 0;
+  drawRing(st, 7, sel, -1, s.accent, ms);
+  const WeekDay &w = s.week[sel];
+  char name[24];
+  dayName(w.date, name, sizeof(name));
+  txtCenter(inter_small, sel == 0 ? "TOMORROW" : "WEEK AHEAD", CX, CY - 104, MUTED, 2);
+  txtCenter(inter_title, name, CX, CY - 64, INK);
+  char cnt[32];
+  if (w.count) snprintf(cnt, sizeof(cnt), "%u task%s%s", w.count, w.count == 1 ? "" : "s", w.due ? ", a deadline" : "");
+  else strlcpy(cnt, w.due ? "A deadline" : "Nothing planned", sizeof(cnt));
+  txtCenter(inter_body, cnt, CX, CY - 32, w.due ? OVERDUE : MUTED);
+  int16_t y = CY + 6;
+  for (uint8_t i = 0; i < w.titleN; i++) {
+    int16_t xl;
+    const int16_t width = innerChord(y, &xl);
+    const char *next;
+    const uint16_t len = txtFitLine(inter_body, w.titles[i], width - 10, &next);
+    char line[72];
+    strlcpy(line, w.titles[i], len + 1 < sizeof(line) ? len + 1 : sizeof(line));
+    if (*next) strlcat(line, "\xE2\x80\xA6", sizeof(line));
+    txtCenter(inter_body, line, CX, y, INK);
+    y += 28;
+  }
+  if (w.count > w.titleN) {
+    char more[24];
+    snprintf(more, sizeof(more), "and %u more", w.count - w.titleN);
+    txtCenter(inter_small, more, CX, y, FAINT, 1);
+  }
+}
+
+// One item of a list screen (Review, Inbox): label, title, an optional note,
+// and what a hold does.
+static void drawItem(const Snapshot &s, const char *label, const OrbTask &t, const char *note,
+                     const char *holdHint, const char *doneHint, float hold) {
+  txtCenter(inter_small, label, CX, CY - 104, MUTED, 2);
+  if (t.starred) drawStar(CX, CY - 132, 9, STARRED);
+  const uint8_t maxTitle = note[0] ? 2 : 3;
+  int16_t lines = 0;
+  for (const char *p = t.title; *p && lines < maxTitle; lines++) {
+    const char *next;
+    int16_t xl;
+    if (!txtFitLine(inter_title, p, innerChord(CY - 40 + lines * 36, &xl), &next)) break;
+    p = next;
+  }
+  const int16_t top = CY - 30 - (lines > 1 ? (lines - 1) * 18 : 0) - (note[0] ? 18 : 0);
+  txtWrappedFn(inter_title, t.title, innerChord, top, 36, t.done ? MUTED : INK, maxTitle);
+  if (note[0]) txtWrappedFn(inter_small, note, innerChord, CY + 34, 18, MUTED, 3);
+  const char *hint = t.done ? doneHint : hold > 0 ? "Keep holding" : holdHint;
+  txtCenter(inter_small, hint, CX, CY + 118, t.done ? s.accent : hold > 0 ? s.accent : FAINT, 1);
+}
+
+static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
+  if (!s.reviewN) {
+    txtCenter(inter_small, "REVIEW", CX, CY - 104, MUTED, 2);
+    txtCenter(inter_title, "Nothing to review", CX, CY, INK);
+    txtCenter(inter_body, "Agents hand work back here", CX, CY + 34, MUTED);
+    return;
+  }
+  SegStyle st[MAX_REVIEW];
+  for (uint8_t i = 0; i < s.reviewN; i++) {
+    const OrbTask &t = s.review[i].t;
+    st[i] = {t.done ? s.accent : INK, false, 0, !t.done, false, 0};
+  }
+  const int16_t sel = ui.reviewSel >= 0 && ui.reviewSel < s.reviewN ? ui.reviewSel : 0;
+  const OrbTask &t = s.review[sel].t;
+  drawRing(st, s.reviewN, sel, t.done ? -1 : ui.hold, s.accent, ms);
+  char label[48];
+  snprintf(label, sizeof(label), "REVIEW %u OF %u", sel + 1, s.reviewN);
+  drawItem(s, label, t, s.review[sel].note, "Hold to accept", "Accepted", ui.hold);
+}
+
+static void drawInbox(const Snapshot &s, const UiState &ui, uint32_t ms) {
+  if (!s.inboxN) {
+    txtCenter(inter_small, "INBOX", CX, CY - 104, MUTED, 2);
+    txtCenter(inter_title, "Inbox zero", CX, CY, s.accent);
+    return;
+  }
+  static SegStyle st[MAX_INBOX];
+  for (uint8_t i = 0; i < s.inboxN; i++) {
+    const OrbTask &t = s.inbox[i];
+    st[i] = {t.done ? s.accent : MUTED, !t.done, 0, false, t.starred, (uint16_t)(t.starred ? STARRED : 0)};
+  }
+  const int16_t sel = ui.inboxSel >= 0 && ui.inboxSel < s.inboxN ? ui.inboxSel : 0;
+  const OrbTask &t = s.inbox[sel];
+  drawRing(st, s.inboxN, sel, t.done ? -1 : ui.hold, s.accent, ms);
+  char label[48];
+  snprintf(label, sizeof(label), "INBOX %u OF %u", sel + 1, s.inboxN);
+  drawItem(s, label, t, "", "Hold to move to Today", "On Today", ui.hold);
+}
+
 static void drawCentered(const char *title, const char *l1, const char *l2, const char *big,
                          const char *foot, uint16_t bigCol) {
   int16_t y = CY - 90;
@@ -435,7 +600,7 @@ static void drawCentered(const char *title, const char *l1, const char *l2, cons
   if (foot && foot[0]) txtWrapped(inter_small, foot, CX - 140, y + 26, 280, 18, FAINT, 3, true);
 }
 
-// The boot screen: the Septena dial, with what the orb is doing under it.
+// The boot screen: the Septena dial, with what the orb is doing over it.
 static void drawBoot(const char *status, const char *foot) {
   uint16_t *fb = gfx->fb();
   const int16_t x0 = CX - ICON_SIZE / 2, y0 = CY - ICON_SIZE / 2;   // dead center
@@ -447,9 +612,9 @@ static void drawBoot(const char *status, const char *foot) {
       uint16_t &dst = fb[(uint32_t)(y0 + y) * SCR_W + (x0 + x)];
       dst = blend565(dst, icon565[i], a);
     }
-  // What the orb is doing goes under the dial, a hint over it.
-  if (status && status[0]) txtCenter(inter_body, status, CX, CY + ICON_SIZE / 2 + 34, MUTED);
-  if (foot && foot[0]) txtCenter(inter_small, foot, CX, CY - ICON_SIZE / 2 - 22, FAINT, 1);
+  // What the orb is doing goes over the dial, a hint under it.
+  if (status && status[0]) txtCenter(inter_body, status, CX, CY - ICON_SIZE / 2 - 22, MUTED);
+  if (foot && foot[0]) txtCenter(inter_small, foot, CX, CY + ICON_SIZE / 2 + 32, FAINT, 1);
 }
 
 void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
@@ -475,6 +640,13 @@ void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
       break;
   }
   if (!s.fetchedMs) { drawBoot(s.state == NET_OFFLINE ? "Offline" : "Loading Today", ""); return; }
-  if (ui.screen == SCREEN_TASK && ui.sel >= 0 && ui.sel < s.count) drawTask(s, ui, ms);
-  else drawHome(s, ui, ms);
+  switch (ui.view) {
+    case VIEW_WEEK: drawWeek(s, ui, ms); break;
+    case VIEW_REVIEW: drawReview(s, ui, ms); break;
+    case VIEW_INBOX: drawInbox(s, ui, ms); break;
+    default:
+      if (ui.sel >= 0 && ui.sel < s.count) drawTask(s, ui, ms);
+      else drawHome(s, ui, ms);
+  }
+  drawPager(ui.view);
 }

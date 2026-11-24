@@ -24,19 +24,29 @@ starred. The accent is the one you picked in Septena (Settings, Display).
 The middle shows the time, how many tasks are left, and one line of what
 needs attention: overdue, due today, Review, then stuck.
 
+## Screens
+
+BOOT steps through four screens; dots at the bottom show which one.
+
+| Screen | Shows | Hold the middle (or BOOT) |
+| --- | --- | --- |
+| Today | the ring of today's tasks | complete the open task |
+| Week ahead | seven boxes from tomorrow, filled by how full each day is; red dot on a deadline | |
+| Review | what agents handed back, with the agent's note | accept it |
+| Inbox | unsorted tasks | move it to Today |
+
 ## Controls
 
 | Input | Action |
 | --- | --- |
-| touch the ring | open the task under your finger; slide along the ring to move |
-| tap the middle | open the first open task |
-| hold the middle of a task | complete it (the inner ring fills first) |
-| swipe across the middle | next / previous task |
-| touch the open task's segment again | back to the ring (also after 20 s) |
-| BOOT | home: open the first open task; task: next open task |
-| hold BOOT on a task | complete it (or accept it from Review) |
-| hold BOOT 5 s on the ring | Wi-Fi setup (hotspot `septena-XXXX`, password on screen) |
-| PWR | task: back to the ring; ring: refresh |
+| touch the ring | pick the item under your finger; slide along the ring to move |
+| swipe across the middle | next / previous item |
+| tap the middle of the Today ring | open the first open task |
+| BOOT | next screen |
+| hold BOOT | same as holding the middle; on a screen with nothing to act on, 5 s opens Wi-Fi setup |
+| PWR | back to the Today ring; on the Today ring, refresh |
+
+Left alone for 20 s, every screen goes back to the Today ring.
 
 ## Sign in
 

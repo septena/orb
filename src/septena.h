@@ -29,11 +29,22 @@ struct OrbTask {
   bool done;            // completed today (server, or this orb in flight)
 };
 
-// What the agent said when it handed a task to Review.
-static const uint8_t MAX_NOTES = 8;
-struct ReviewNote {
-  char id[16];
-  char text[240];
+// A task an agent handed back, with what it said.
+static const uint8_t MAX_REVIEW = 8;
+struct ReviewItem {
+  OrbTask t;           // t.done: accepted on this orb
+  char note[240];
+};
+
+static const uint8_t MAX_INBOX = 32;
+
+// One day of the week ahead (tomorrow and the six days after).
+struct WeekDay {
+  char date[11];       // YYYY-MM-DD
+  uint8_t count;       // tasks scheduled that day
+  bool due;            // a deadline falls on that day
+  uint8_t titleN;
+  char titles[3][72];
 };
 
 struct Snapshot {
@@ -42,8 +53,13 @@ struct Snapshot {
   uint8_t count = 0;          // open + done, in the day's fixed slot order
   uint16_t openTotal = 0;     // open tasks on Today per the server
   uint8_t reviewCount = 0;
-  ReviewNote notes[MAX_NOTES];
-  uint8_t noteCount = 0;
+  ReviewItem review[MAX_REVIEW];   // the Review list, newest first
+  uint8_t reviewN = 0;
+  OrbTask inbox[MAX_INBOX];        // t.done: moved to Today on this orb
+  uint8_t inboxN = 0;
+  uint16_t inboxTotal = 0;
+  WeekDay week[7];
+  bool weekValid = false;
   char today[11] = "";        // YYYY-MM-DD in the user's zone, from the server
   uint16_t accent = 0x0C3F;   // the user's accent (dark variant), RGB565; Colorful blue until known
   uint32_t fetchedMs = 0;     // millis() of the last good fetch, 0 = never
@@ -68,3 +84,5 @@ void netToggleSetup();
 // Marks the task done at once and sends the verb. A failure puts it back.
 // On a task in Review this is the accept: the human completes it.
 void netComplete(const char *id);
+// Moves an Inbox task to Today. Same optimism as netComplete.
+void netMoveToToday(const char *id);

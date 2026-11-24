@@ -53,9 +53,22 @@ static char doneDay[11] = "";
 static char slots[MAX_TASKS][16];
 static uint8_t slotN = 0;
 
-// Complete verbs waiting to be sent.
-static char pending[8][16];
+// Verbs waiting to be sent.
+enum Verb : uint8_t { VERB_COMPLETE = 0, VERB_TODAY };
+struct Pending {
+  char id[16];
+  Verb verb;
+};
+static Pending pending[8];
 static uint8_t pendingCount = 0;
+
+// Inbox tasks moved to Today on this orb today; they stay in the Inbox ring
+// as filled slots, the same advent-calendar rule as Today.
+static OrbTask movedList[MAX_INBOX];
+static uint8_t movedCount = 0;
+static char inboxSlots[MAX_INBOX][16];
+static uint8_t inboxSlotN = 0;
+static volatile bool extrasAsked = true;
 
 // ---------------- Session ----------------
 //
@@ -102,17 +115,46 @@ bool netSnapshot(Snapshot *out, uint32_t have) {
   return changed;
 }
 
-void netRefreshNow() { refreshAsked = true; }
+void netRefreshNow() { refreshAsked = true; extrasAsked = true; }
 void netToggleSetup() { setupToggle = true; }
+
+static void queueVerb(const char *id, Verb v) {
+  if (pendingCount >= 8) return;
+  strlcpy(pending[pendingCount].id, id, 16);
+  pending[pendingCount].verb = v;
+  pendingCount++;
+}
 
 void netComplete(const char *id) {
   xSemaphoreTake(lock, portMAX_DELAY);
+  bool found = false;
   for (uint8_t i = 0; i < board.count; i++) {
     OrbTask &t = board.tasks[i];
     if (strcmp(t.id, id) != 0 || t.done) continue;
     t.done = true;
     if (doneCount < MAX_TASKS) doneList[doneCount++] = t;
-    if (pendingCount < 8) strlcpy(pending[pendingCount++], id, 16);
+    found = true;
+    break;
+  }
+  // A Review task need not be on Today.
+  for (uint8_t i = 0; i < board.reviewN; i++) {
+    OrbTask &t = board.review[i].t;
+    if (strcmp(t.id, id) != 0 || t.done) continue;
+    t.done = true;
+    found = true;
+  }
+  if (found) { queueVerb(id, VERB_COMPLETE); lockedBump(); }
+  xSemaphoreGive(lock);
+}
+
+void netMoveToToday(const char *id) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  for (uint8_t i = 0; i < board.inboxN; i++) {
+    OrbTask &t = board.inbox[i];
+    if (strcmp(t.id, id) != 0 || t.done) continue;
+    t.done = true;
+    if (movedCount < MAX_INBOX) movedList[movedCount++] = t;
+    queueVerb(id, VERB_TODAY);
     lockedBump();
     break;
   }
@@ -279,6 +321,56 @@ static void fillTask(OrbTask &t, JsonObject o) {
   t.inbox = (o["inbox"] | false) || !t.area[0];
 }
 
+// An advent calendar: every task keeps its slot for the whole day, and a
+// finished task fills its slot instead of leaving the ring. The slots are the
+// app's order as first seen today; a task that arrives later goes in after
+// its neighbour in that order. Finished tasks the orb has never seen (it
+// restarted) take the first slots. `slots` holds the ids between calls.
+static uint8_t mergeSlots(char (*slots)[16], uint8_t &slotCount, uint8_t max,
+                          const OrbTask *done, uint8_t doneN,
+                          const OrbTask *open, uint8_t openN, OrbTask *out) {
+  uint8_t n = 0;
+  auto findOpen = [&](const char *id) -> int16_t {
+    for (uint8_t i = 0; i < openN; i++) if (strcmp(open[i].id, id) == 0) return i;
+    return -1;
+  };
+  auto findDone = [&](const char *id) -> int16_t {
+    for (uint8_t i = 0; i < doneN; i++) if (strcmp(done[i].id, id) == 0) return i;
+    return -1;
+  };
+  auto inOut = [&](const char *id) -> bool {
+    for (uint8_t i = 0; i < n; i++) if (strcmp(out[i].id, id) == 0) return true;
+    return false;
+  };
+  for (uint8_t i = 0; i < doneN && n < max; i++) {
+    bool slotted = false;
+    for (uint8_t k = 0; k < slotCount; k++) if (strcmp(slots[k], done[i].id) == 0) slotted = true;
+    if (!slotted) { out[n] = done[i]; out[n].done = true; n++; }
+  }
+  for (uint8_t k = 0; k < slotCount && n < max; k++) {
+    const int16_t d = findDone(slots[k]);
+    if (d >= 0) {
+      if (!inOut(slots[k])) { out[n] = done[d]; out[n].done = true; n++; }
+      continue;
+    }
+    const int16_t o = findOpen(slots[k]);
+    if (o >= 0) out[n++] = open[o];
+  }
+  for (uint8_t i = 0; i < openN && n < max; i++) {
+    if (findDone(open[i].id) >= 0 || inOut(open[i].id)) continue;
+    int16_t at = -1;
+    for (int16_t p = (int16_t)i - 1; p >= 0 && at < 0; p--)
+      for (uint8_t k = 0; k < n; k++) if (strcmp(out[k].id, open[p].id) == 0) { at = k; break; }
+    const uint8_t pos = (uint8_t)(at + 1);
+    memmove(&out[pos + 1], &out[pos], sizeof(OrbTask) * (n - pos));
+    out[pos] = open[i];
+    n++;
+  }
+  slotCount = n;
+  for (uint8_t i = 0; i < n; i++) strlcpy(slots[i], out[i].id, 16);
+  return n;
+}
+
 static void fillDone(OrbTask &t, JsonObject o) {
   fillTask(t, o);
   t.done = true;
@@ -300,8 +392,7 @@ static bool fetchToday() {
 
   JsonDocument rfilter;
   JsonObject rf = rfilter["tasks"].add<JsonObject>();
-  rf["id"] = true;
-  rf["reviewNote"] = true;
+  for (const char *k : {"id", "title", "area", "inbox", "deadline", "starred", "reviewNote"}) rf[k] = true;
   JsonDocument review(&psram);
   code = authed("GET", "/v1/tasks?view=review&limit=50", "", &review, &rfilter);
   const bool reviewOk = code == 200;
@@ -335,6 +426,8 @@ static bool fetchToday() {
     xSemaphoreTake(lock, portMAX_DELAY);
     doneCount = 0;
     slotN = 0;
+    movedCount = 0;
+    inboxSlotN = 0;
     xSemaphoreGive(lock);
     strlcpy(doneDay, day, sizeof(doneDay));
   }
@@ -363,62 +456,26 @@ static bool fetchToday() {
     if (!known) { done[doneN] = doneList[i]; done[doneN].done = true; doneN++; }
   }
 
-  // An advent calendar: every task keeps its slot for the whole day, and a
-  // completed task fills its slot instead of leaving the ring. The slots
-  // are the app's Today order (Inbox first) as first seen today; a task that
-  // arrives later goes in after its neighbour in that order. Done tasks the
-  // orb has never seen (it restarted) take the first slots.
-  auto findOpen = [&](const char *id) -> int16_t {
-    for (uint8_t i = 0; i < openN; i++) if (strcmp(open[i].id, id) == 0) return i;
-    return -1;
-  };
-  auto findDone = [&](const char *id) -> int16_t {
-    for (uint8_t i = 0; i < doneN; i++) if (strcmp(done[i].id, id) == 0) return i;
-    return -1;
-  };
-  auto inFresh = [&](const char *id) -> bool {
-    for (uint8_t i = 0; i < n; i++) if (strcmp(fresh[i].id, id) == 0) return true;
-    return false;
-  };
-  // 1. Done tasks without a slot yet.
-  for (uint8_t i = 0; i < doneN && n < MAX_TASKS; i++) {
-    bool slotted = false;
-    for (uint8_t k = 0; k < slotN; k++) if (strcmp(slots[k], done[i].id) == 0) slotted = true;
-    if (!slotted) fresh[n++] = done[i];
-  }
-  // 2. Yesterday's slots, in place, still on Today or done today.
-  for (uint8_t k = 0; k < slotN && n < MAX_TASKS; k++) {
-    const int16_t d = findDone(slots[k]);
-    if (d >= 0) { if (!inFresh(slots[k])) fresh[n++] = done[d]; continue; }
-    const int16_t o = findOpen(slots[k]);
-    if (o >= 0) fresh[n++] = open[o];
-  }
-  // 3. New open tasks, after the task before them in the app's order.
-  for (uint8_t i = 0; i < openN && n < MAX_TASKS; i++) {
-    if (findDone(open[i].id) >= 0 || inFresh(open[i].id)) continue;
-    int16_t at = -1;
-    for (int16_t p = (int16_t)i - 1; p >= 0 && at < 0; p--)
-      for (uint8_t k = 0; k < n; k++) if (strcmp(fresh[k].id, open[p].id) == 0) { at = k; break; }
-    const uint8_t pos = (uint8_t)(at + 1);
-    memmove(&fresh[pos + 1], &fresh[pos], sizeof(OrbTask) * (n - pos));
-    fresh[pos] = open[i];
-    n++;
-  }
-  slotN = n;
-  for (uint8_t i = 0; i < n; i++) strlcpy(slots[i], fresh[i].id, sizeof(slots[i]));
+  n = mergeSlots(slots, slotN, MAX_TASKS, done, doneN, open, openN, fresh);
 
   memcpy(board.tasks, fresh, sizeof(OrbTask) * n);
   board.count = n;
   board.openTotal = today["total"] | openN;
   board.reviewCount = reviewOk ? review["tasks"].as<JsonArray>().size() : board.reviewCount;
   if (reviewOk) {
-    board.noteCount = 0;
+    // Keep accepts still in flight marked, so the slot stays filled.
+    char accepted[MAX_REVIEW][16];
+    uint8_t acceptedN = 0;
+    for (uint8_t i = 0; i < board.reviewN; i++)
+      if (board.review[i].t.done && acceptedN < MAX_REVIEW) strlcpy(accepted[acceptedN++], board.review[i].t.id, 16);
+    board.reviewN = 0;
     for (JsonObject r : review["tasks"].as<JsonArray>()) {
-      const char *note = r["reviewNote"] | "";
-      if (!note[0] || board.noteCount >= MAX_NOTES) continue;
-      ReviewNote &rn = board.notes[board.noteCount++];
-      strlcpy(rn.id, r["id"] | "", sizeof(rn.id));
-      strlcpy(rn.text, note, sizeof(rn.text));
+      if (board.reviewN >= MAX_REVIEW) break;
+      ReviewItem &ri = board.review[board.reviewN++];
+      fillTask(ri.t, r);
+      ri.t.review = true;
+      strlcpy(ri.note, r["reviewNote"] | "", sizeof(ri.note));
+      for (uint8_t k = 0; k < acceptedN; k++) if (strcmp(accepted[k], ri.t.id) == 0) ri.t.done = true;
     }
   }
   const char *accent = today["accent"]["dark"] | "";
@@ -437,37 +494,123 @@ static bool fetchToday() {
   return true;
 }
 
-// Sends one waiting complete verb. A refusal puts the task back.
+// Sends one waiting verb. A refusal puts the task back.
 static void sendPending() {
-  char id[16];
+  Pending p;
   xSemaphoreTake(lock, portMAX_DELAY);
   if (!pendingCount) { xSemaphoreGive(lock); return; }
-  strlcpy(id, pending[0], sizeof(id));
+  p = pending[0];
   xSemaphoreGive(lock);
 
-  const int code = authed("POST", String("/v1/tasks/") + id + "/complete", "", nullptr);
+  const char *path = p.verb == VERB_TODAY ? "/today" : "/complete";
+  const int code = authed("POST", String("/v1/tasks/") + p.id + path, "", nullptr);
   const bool ok = code >= 200 && code < 300;
-  const bool retry = code < 0;   // no answer: keep it queued
-  if (!ok && retry) { vTaskDelay(pdMS_TO_TICKS(2000)); return; }
+  if (!ok && code < 0) { vTaskDelay(pdMS_TO_TICKS(2000)); return; }   // no answer: keep it queued
 
   xSemaphoreTake(lock, portMAX_DELAY);
-  memmove(pending[0], pending[1], sizeof(pending[0]) * (pendingCount - 1));
+  memmove(&pending[0], &pending[1], sizeof(Pending) * (pendingCount - 1));
   pendingCount--;
   if (!ok) {
-    for (uint8_t i = 0; i < doneCount; i++) {
-      if (strcmp(doneList[i].id, id) != 0) continue;
-      memmove(&doneList[i], &doneList[i + 1], sizeof(OrbTask) * (doneCount - i - 1));
-      doneCount--;
+    OrbTask *list = p.verb == VERB_TODAY ? movedList : doneList;
+    uint8_t &count = p.verb == VERB_TODAY ? movedCount : doneCount;
+    for (uint8_t i = 0; i < count; i++) {
+      if (strcmp(list[i].id, p.id) != 0) continue;
+      memmove(&list[i], &list[i + 1], sizeof(OrbTask) * (count - i - 1));
+      count--;
       break;
     }
     for (uint8_t i = 0; i < board.count; i++)
-      if (strcmp(board.tasks[i].id, id) == 0) board.tasks[i].done = false;
+      if (strcmp(board.tasks[i].id, p.id) == 0) board.tasks[i].done = false;
+    for (uint8_t i = 0; i < board.reviewN; i++)
+      if (strcmp(board.review[i].t.id, p.id) == 0) board.review[i].t.done = false;
+    for (uint8_t i = 0; i < board.inboxN; i++)
+      if (strcmp(board.inbox[i].id, p.id) == 0) board.inbox[i].done = false;
     lockedBump();
   }
   xSemaphoreGive(lock);
-  Serial.printf("complete %s: %d\n", id, code);
-  if (!ok) setError(code == 401 ? "Signed out of Septena" : "Could not complete. Try again.");
+  Serial.printf("%s %s: %d\n", p.verb == VERB_TODAY ? "today" : "complete", p.id, code);
+  if (!ok) setError(code == 401 ? "Signed out of Septena" : "Could not save. Try again.");
   refreshAsked = true;
+  extrasAsked = true;
+}
+
+// ---------------- Week ahead and Inbox ----------------
+
+// "2026-11-24" + k days, through mktime at noon (no DST edge).
+static void addDays(const char *ymd, int k, char *out) {
+  int y = 0, m = 0, d = 0;
+  sscanf(ymd, "%d-%d-%d", &y, &m, &d);
+  struct tm t = {};
+  t.tm_year = y - 1900;
+  t.tm_mon = m - 1;
+  t.tm_mday = d + k;
+  t.tm_hour = 12;
+  t.tm_isdst = -1;
+  mktime(&t);
+  strftime(out, 11, "%Y-%m-%d", &t);
+}
+
+static bool fetchExtras() {
+  char day[11];
+  xSemaphoreTake(lock, portMAX_DELAY);
+  strlcpy(day, board.today, sizeof(day));
+  xSemaphoreGive(lock);
+  if (!day[0]) return false;
+
+  JsonDocument ufilter;
+  JsonObject uf = ufilter["tasks"].add<JsonObject>();
+  for (const char *k : {"title", "scheduled", "deadline"}) uf[k] = true;
+  JsonDocument up(&psram);
+  const int ucode = authed("GET", "/v1/tasks?view=upcoming&limit=200", "", &up, &ufilter);
+
+  JsonDocument ifilter;
+  ifilter["total"] = true;
+  JsonObject inf = ifilter["tasks"].add<JsonObject>();
+  for (const char *k : {"id", "title", "area", "inbox", "deadline", "starred"}) inf[k] = true;
+  JsonDocument inbox(&psram);
+  const int icode = authed("GET", "/v1/tasks?view=inbox&limit=" + String(MAX_INBOX), "", &inbox, &ifilter);
+
+  static WeekDay week[7];
+  if (ucode == 200) {
+    memset(week, 0, sizeof(week));
+    for (uint8_t k = 0; k < 7; k++) addDays(day, k + 1, week[k].date);
+    for (JsonObject o : up["tasks"].as<JsonArray>()) {
+      const char *sch = o["scheduled"] | "";
+      const char *dl = o["deadline"] | "";
+      for (uint8_t k = 0; k < 7; k++) {
+        WeekDay &w = week[k];
+        if (strncmp(sch, w.date, 10) == 0) {
+          w.count++;
+          if (w.titleN < 3) strlcpy(w.titles[w.titleN++], o["title"] | "", sizeof(w.titles[0]));
+        }
+        if (strncmp(dl, w.date, 10) == 0) w.due = true;
+      }
+    }
+  }
+  // Deadlines in the week on tasks that sit on Today count too.
+  xSemaphoreTake(lock, portMAX_DELAY);
+  if (ucode == 200) {
+    for (uint8_t i = 0; i < board.count; i++)
+      for (uint8_t k = 0; k < 7; k++)
+        if (board.tasks[i].deadline[0] && strcmp(board.tasks[i].deadline, week[k].date) == 0) week[k].due = true;
+    memcpy(board.week, week, sizeof(week));
+    board.weekValid = true;
+  }
+  if (icode == 200) {
+    static OrbTask open[MAX_INBOX], merged[MAX_INBOX];
+    uint8_t openN = 0;
+    for (JsonObject o : inbox["tasks"].as<JsonArray>()) {
+      if (openN >= MAX_INBOX) break;
+      fillTask(open[openN++], o);
+    }
+    board.inboxN = mergeSlots(inboxSlots, inboxSlotN, MAX_INBOX, movedList, movedCount, open, openN, merged);
+    memcpy(board.inbox, merged, sizeof(OrbTask) * board.inboxN);
+    board.inboxTotal = inbox["total"] | openN;
+  }
+  lockedBump();
+  xSemaphoreGive(lock);
+  Serial.printf("extras: week %s, inbox %u (%d)\n", ucode == 200 ? "ok" : "failed", board.inboxN, icode);
+  return ucode == 200 && icode == 200;
 }
 
 // ---------------- Wi-Fi ----------------
@@ -615,6 +758,12 @@ static void netTask(void *) {
       lockedBump();
       xSemaphoreGive(lock);
       nextFetch = millis() + (ok ? FETCH_EVERY_MS : FETCH_RETRY_MS);
+    }
+    static uint32_t nextExtras = 0;
+    if (board.fetchedMs && (extrasAsked || (int32_t)(millis() - nextExtras) >= 0)) {
+      extrasAsked = false;
+      const bool ok = fetchExtras();
+      nextExtras = millis() + (ok ? EXTRAS_EVERY_MS : FETCH_RETRY_MS);
     }
     vTaskDelay(pdMS_TO_TICKS(100));
   }
