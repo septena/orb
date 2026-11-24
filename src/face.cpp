@@ -32,7 +32,7 @@ static const uint16_t STARRED = rgb(0xFF, 0xD6, 0x0A);
 static const int16_t CX = SCR_W / 2, CY = SCR_H / 2;
 // Bands, in px from the center.
 static const float RING_IN = 185, RING_OUT = 215;     // the task ring
-static const float HOLLOW = 4.0f;                      // open-task outline width
+static const float HOLLOW = 3.0f;                      // open-task outline width
 static const float SEL_IN = 221, SEL_OUT = 226;       // selection mark
 static const float MARK_R = (RING_IN + RING_OUT) / 2, MARK_DOT = 4.5f;  // marks sit on the segment
 static const float PROG_IN = 150, PROG_OUT = 156;     // hold-to-complete
@@ -214,19 +214,32 @@ static void drawRing(const Snapshot &s, const UiState &ui, bool showProgress, ui
     colors[i] = c;
   }
   const uint16_t progAng = (uint16_t)(fminf(ui.hold, 0.9999f) * 65536.0f);
+  float a0[MAX_TASKS], a1[MAX_TASKS];
+  layout(s, a0, a1);
   for (uint32_t k = 0; k < pxCount; k++) {
     const RingPx &p = px[k];
     const float r = p.r16 / 16.0f;
     if (r >= RING_IN - 1 && r <= RING_OUT + 1) {
       const int8_t seg = segAt[p.ang * BUCKETS >> 16];
       if (seg < 0 || seg >= s.count) continue;
-      uint8_t a = edgeAlpha(r, RING_IN, RING_OUT);
+      // Distance in px from the segment's two radial sides, along the arc.
+      const float turn = p.ang / 65536.0f;
+      const float arc = 2 * (float)M_PI * r;
+      const float dS = (turn - a0[seg]) * arc, dE = (a1[seg] - turn) * arc;
+      const uint8_t aR = edgeAlpha(r, RING_IN, RING_OUT);
+      const uint8_t aA = edgeAlpha(dS < dE ? dS : dE, 0, 1e6f);
+      uint8_t a = aR < aA ? aR : aA;
       const OrbTask &t = s.tasks[seg];
       if (segHollow(t)) {
-        // Hollow: only the two edges.
-        const uint8_t inner = edgeAlpha(r, RING_IN, RING_IN + HOLLOW);
-        const uint8_t outer = edgeAlpha(r, RING_OUT - HOLLOW, RING_OUT);
-        a = inner > outer ? inner : outer;
+        // An open task is an empty box: all four sides, like a checkbox.
+        uint8_t o = edgeAlpha(r, RING_IN, RING_IN + HOLLOW);
+        const uint8_t o2 = edgeAlpha(r, RING_OUT - HOLLOW, RING_OUT);
+        const uint8_t o3 = edgeAlpha(dS, 0, HOLLOW);
+        const uint8_t o4 = edgeAlpha(dE, 0, HOLLOW);
+        if (o2 > o) o = o2;
+        if (o3 > o) o = o3;
+        if (o4 > o) o = o4;
+        if (o < a) a = o;
       }
       if (a) fb[p.idx] = blend565(fb[p.idx], colors[seg], a);
     } else if (r >= SEL_IN - 1 && r <= SEL_OUT + 1) {
@@ -244,8 +257,6 @@ static void drawRing(const Snapshot &s, const UiState &ui, bool showProgress, ui
   }
   // A mark on the segment itself: a star for starred, a dot for overdue or
   // due today, in the urgency color, over a black halo so it reads on any fill.
-  float a0[MAX_TASKS], a1[MAX_TASKS];
-  layout(s, a0, a1);
   for (uint8_t i = 0; i < s.count; i++) {
     const Mark m = markOf(s, s.tasks[i]);
     if (m == MARK_NONE) continue;
@@ -304,14 +315,14 @@ static void drawStatusLine(const Snapshot &s, const UiState &ui, uint32_t ms) {
   else if (ui.refreshAt && ms - ui.refreshAt < 1500) { strlcpy(line, "Refreshing", sizeof(line)); col = MUTED; }
   else if (s.state == NET_OFFLINE) strlcpy(line, "Offline", sizeof(line));
   else if (s.fetching && !s.fetchedMs) strlcpy(line, "Loading Today", sizeof(line));
-  if (line[0]) txtCenter(inter_small, line, CX, CY + 146, col, 1);
+  if (line[0]) txtCenter(inter_small, line, CX, CY + 152, col, 1);
 }
 
 static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   drawRing(s, ui, false, ms);
   char clock[8];
   clockText(clock, sizeof(clock));
-  txtCenter(inter_clock, clock, CX, CY - 78, INK);
+  txtCenter(inter_clock, clock, CX, CY - 92, INK);
   if (!s.fetchedMs) {
     txtCenter(inter_title, "Septena", CX, CY + 30, MUTED);
     drawStatusLine(s, ui, ms);
@@ -335,10 +346,11 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   }
   char num[8];
   snprintf(num, sizeof(num), "%u", open);
-  txtCenter(inter_big, num, CX, CY + 44, INK);
+  txtCenter(inter_big, num, CX, CY + 26, INK);
   char sub[40];
-  snprintf(sub, sizeof(sub), "of %u today", s.count);
-  txtCenter(inter_title, sub, CX, CY + 86, MUTED);
+  snprintf(sub, sizeof(sub), "of %u", s.count);
+  txtCenter(inter_title, sub, CX, CY + 64, MUTED);
+  txtCenter(inter_title, "today", CX, CY + 96, MUTED);
   // One line of what needs attention, most urgent first.
   char note[48] = "";
   uint16_t col = MUTED;
@@ -347,7 +359,7 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   else if (due) { snprintf(note, sizeof(note), "%u due today", due); col = DUE_TODAY; }
   else if (review) { snprintf(note, sizeof(note), "%u to review", review); col = INK; }
   else if (stuck) { snprintf(note, sizeof(note), "%u stuck 7+ days", stuck); col = STUCK; }
-  if (note[0]) txtCenter(inter_body, note, CX, CY + 120, col);
+  if (note[0]) txtCenter(inter_body, note, CX, CY + 128, col);
   drawStatusLine(s, ui, ms);
 }
 
