@@ -49,6 +49,9 @@ static bool everConnected = false;
 static OrbTask doneList[MAX_TASKS];
 static uint8_t doneCount = 0;
 static char doneDay[11] = "";
+// The day's slot order, by task id. See fetchToday.
+static char slots[MAX_TASKS][16];
+static uint8_t slotN = 0;
 
 // Complete verbs waiting to be sent.
 static char pending[8][16];
@@ -265,8 +268,6 @@ static void pairStep() {
 
 // ---------------- Today ----------------
 
-static String groupOf(const OrbTask &t) { return t.inbox ? String("\x01") : String(t.area); }
-
 static void fillTask(OrbTask &t, JsonObject o) {
   memset(&t, 0, sizeof(t));
   strlcpy(t.id, o["id"] | "", sizeof(t.id));
@@ -328,6 +329,7 @@ static bool fetchToday() {
   if (strcmp(day, doneDay) != 0) {
     xSemaphoreTake(lock, portMAX_DELAY);
     doneCount = 0;
+    slotN = 0;
     xSemaphoreGive(lock);
     strlcpy(doneDay, day, sizeof(doneDay));
   }
@@ -356,29 +358,50 @@ static bool fetchToday() {
     if (!known) { done[doneN] = doneList[i]; done[doneN].done = true; doneN++; }
   }
 
-  // Server order is the app's order: Inbox first, then the filed tasks. The
-  // ring groups by area in order of first appearance, done tasks first in
-  // their group so each group fills from its start.
-  String groups[MAX_TASKS];
-  uint8_t groupN = 0;
-  auto addGroup = [&](const String &g) {
-    for (uint8_t i = 0; i < groupN; i++) if (groups[i] == g) return;
-    if (groupN < MAX_TASKS) groups[groupN++] = g;
+  // An advent calendar: every task keeps its slot for the whole day, and a
+  // completed task fills its slot instead of leaving the ring. The slots
+  // are the app's Today order (Inbox first) as first seen today; a task that
+  // arrives later goes in after its neighbour in that order. Done tasks the
+  // orb has never seen (it restarted) take the first slots.
+  auto findOpen = [&](const char *id) -> int16_t {
+    for (uint8_t i = 0; i < openN; i++) if (strcmp(open[i].id, id) == 0) return i;
+    return -1;
   };
-  addGroup(String("\x01"));
-  for (uint8_t i = 0; i < openN; i++) addGroup(groupOf(open[i]));
-  for (uint8_t i = 0; i < doneN; i++) addGroup(groupOf(done[i]));
-  for (uint8_t g = 0; g < groupN && n < MAX_TASKS; g++) {
-    for (uint8_t i = 0; i < doneN && n < MAX_TASKS; i++)
-      if (groupOf(done[i]) == groups[g]) fresh[n++] = done[i];
-    for (uint8_t i = 0; i < openN && n < MAX_TASKS; i++) {
-      if (groupOf(open[i]) != groups[g]) continue;
-      bool isDone = false;
-      for (uint8_t k = 0; k < doneN; k++) if (strcmp(done[k].id, open[i].id) == 0) isDone = true;
-      if (isDone) continue;
-      fresh[n++] = open[i];
-    }
+  auto findDone = [&](const char *id) -> int16_t {
+    for (uint8_t i = 0; i < doneN; i++) if (strcmp(done[i].id, id) == 0) return i;
+    return -1;
+  };
+  auto inFresh = [&](const char *id) -> bool {
+    for (uint8_t i = 0; i < n; i++) if (strcmp(fresh[i].id, id) == 0) return true;
+    return false;
+  };
+  // 1. Done tasks without a slot yet.
+  for (uint8_t i = 0; i < doneN && n < MAX_TASKS; i++) {
+    bool slotted = false;
+    for (uint8_t k = 0; k < slotN; k++) if (strcmp(slots[k], done[i].id) == 0) slotted = true;
+    if (!slotted) fresh[n++] = done[i];
   }
+  // 2. Yesterday's slots, in place, still on Today or done today.
+  for (uint8_t k = 0; k < slotN && n < MAX_TASKS; k++) {
+    const int16_t d = findDone(slots[k]);
+    if (d >= 0) { if (!inFresh(slots[k])) fresh[n++] = done[d]; continue; }
+    const int16_t o = findOpen(slots[k]);
+    if (o >= 0) fresh[n++] = open[o];
+  }
+  // 3. New open tasks, after the task before them in the app's order.
+  for (uint8_t i = 0; i < openN && n < MAX_TASKS; i++) {
+    if (findDone(open[i].id) >= 0 || inFresh(open[i].id)) continue;
+    int16_t at = -1;
+    for (int16_t p = (int16_t)i - 1; p >= 0 && at < 0; p--)
+      for (uint8_t k = 0; k < n; k++) if (strcmp(fresh[k].id, open[p].id) == 0) { at = k; break; }
+    const uint8_t pos = (uint8_t)(at + 1);
+    memmove(&fresh[pos + 1], &fresh[pos], sizeof(OrbTask) * (n - pos));
+    fresh[pos] = open[i];
+    n++;
+  }
+  slotN = n;
+  for (uint8_t i = 0; i < n; i++) strlcpy(slots[i], fresh[i].id, sizeof(slots[i]));
+
   memcpy(board.tasks, fresh, sizeof(OrbTask) * n);
   board.count = n;
   board.openTotal = today["total"] | openN;

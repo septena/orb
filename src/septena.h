@@ -32,7 +32,7 @@ struct OrbTask {
 struct Snapshot {
   NetState state = NET_CONNECTING;
   OrbTask tasks[MAX_TASKS];
-  uint8_t count = 0;          // open + done, grouped: Inbox, then by area
+  uint8_t count = 0;          // open + done, in the day's fixed slot order
   uint16_t openTotal = 0;     // open tasks on Today per the server
   uint8_t reviewCount = 0;
   char today[11] = "";        // YYYY-MM-DD in the user's zone, from the server

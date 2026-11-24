@@ -79,28 +79,15 @@ void faceBegin() {
 
 // ---------------- Layout ----------------
 
-static bool sameGroup(const OrbTask &a, const OrbTask &b) {
-  return a.inbox == b.inbox && (a.inbox || strcmp(a.area, b.area) == 0);
-}
-
-// Segment start/end as fractions of a turn from the top. Groups (Inbox, then
-// each area) get a wider gap between them.
+// Equal slots with equal gaps, starting at the top.
 static void layout(const Snapshot &s, float *a0, float *a1) {
   const uint8_t n = s.count;
   if (!n) return;
-  uint8_t groups = 0;
-  for (uint8_t i = 0; i < n; i++)
-    if (i == 0 || !sameGroup(s.tasks[i], s.tasks[i - 1])) groups++;
-  const float big = groups > 1 ? fminf(0.018f, 0.25f / groups) : 0;
-  const float small = n > 24 ? 0.0022f : 0.006f;
-  const float span = (1.0f - (groups > 1 ? groups * big : 0) - n * small) / n;
-  float a = groups > 1 ? big / 2 : 0;
+  const float gap = n > 24 ? 0.004f : 0.008f;
+  const float span = 1.0f / n - gap;
   for (uint8_t i = 0; i < n; i++) {
-    if (i > 0 && !sameGroup(s.tasks[i], s.tasks[i - 1])) a += big;
-    a += small / 2;
-    a0[i] = a;
-    a1[i] = a + span;
-    a += span + small / 2;
+    a0[i] = i * (1.0f / n) + gap / 2;
+    a1[i] = a0[i] + span;
   }
 }
 

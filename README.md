@@ -6,8 +6,9 @@ round display (466x466) over Wi-Fi.
 
 ## What it shows
 
-One ring segment per task on Today, grouped by area with a wider gap between
-areas. Inbox comes first.
+One equal ring segment per task on Today, in the app's order (Inbox first).
+It works like an advent calendar: each task keeps its slot all day, and a
+completed task fills its slot rather than leaving the ring.
 
 | Segment | Means |
 | --- | --- |
