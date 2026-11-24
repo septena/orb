@@ -36,8 +36,6 @@ struct ReviewItem {
   char note[240];
 };
 
-static const uint8_t MAX_INBOX = 32;
-
 // One day of the week ahead (tomorrow and the six days after).
 struct WeekDay {
   char date[11];       // YYYY-MM-DD
@@ -55,9 +53,6 @@ struct Snapshot {
   uint8_t reviewCount = 0;
   ReviewItem review[MAX_REVIEW];   // the Review list, newest first
   uint8_t reviewN = 0;
-  OrbTask inbox[MAX_INBOX];        // t.done: moved to Today on this orb
-  uint8_t inboxN = 0;
-  uint16_t inboxTotal = 0;
   WeekDay week[7];
   bool weekValid = false;
   char today[11] = "";        // YYYY-MM-DD in the user's zone, from the server
@@ -84,5 +79,3 @@ void netToggleSetup();
 // Marks the task done at once and sends the verb. A failure puts it back.
 // On a task in Review this is the accept: the human completes it.
 void netComplete(const char *id);
-// Moves an Inbox task to Today. Same optimism as netComplete.
-void netMoveToToday(const char *id);

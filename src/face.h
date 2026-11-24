@@ -7,17 +7,17 @@
 #include "septena.h"
 
 // The screens BOOT steps through, in order.
-enum View : uint8_t { VIEW_TODAY = 0, VIEW_WEEK, VIEW_REVIEW, VIEW_INBOX, VIEW_COUNT };
+enum View : uint8_t { VIEW_TODAY = 0, VIEW_WEEK, VIEW_REVIEW, VIEW_COUNT };
 
 struct UiState {
   View view = VIEW_TODAY;
   int16_t sel = -1;            // Today: the open task, -1 = the ring
   int16_t weekSel = 0;         // Week: the day, 0 = tomorrow
   int16_t reviewSel = 0;       // Review: the item
-  int16_t inboxSel = 0;        // Inbox: the item
   float hold = 0;              // 0..1 hold progress
   uint32_t completedAt = 0;    // millis() of the last completion, 0 = none
   uint32_t refreshAt = 0;      // millis() of a refresh asked by a button, 0 = none
+  uint32_t clearedAt = 0;      // millis() the last open Today task was done, 0 = none
 };
 
 void faceBegin();
@@ -29,3 +29,5 @@ bool faceInRing(int16_t x, int16_t y);
 bool faceInCenter(int16_t x, int16_t y);
 // The segment of an n-segment ring nearest the touch's angle, or -1.
 int16_t faceSegmentAt(uint8_t n, int16_t x, int16_t y);
+// True while the day-cleared flourish plays.
+bool faceCelebrating(const UiState &ui, uint32_t ms);

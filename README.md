@@ -26,14 +26,19 @@ needs attention: overdue, due today, Review, then stuck.
 
 ## Screens
 
-BOOT steps through four screens; dots at the bottom show which one.
+BOOT steps through three screens; dots at the bottom show which one. The
+Inbox has no screen of its own: it is the band at the top of Today, drawn as
+grey outlines.
 
 | Screen | Shows | Hold the middle (or BOOT) |
 | --- | --- | --- |
 | Today | the ring of today's tasks | complete the open task |
 | Week ahead | seven boxes from tomorrow, filled by how full each day is; red dot on a deadline | |
 | Review | what agents handed back, with the agent's note | accept it |
-| Inbox | unsorted tasks | move it to Today |
+
+When the last open task on Today is done, here or on the phone, the orb
+plays the app's day-cleared flourish: a comet in your accent that orbits the
+ring once. At most once a day.
 
 ## Controls
 

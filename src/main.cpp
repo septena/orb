@@ -1,18 +1,17 @@
 // tinyseptena: Septena on the Waveshare ESP32-S3-Touch-AMOLED-1.75 round board.
 //
-// Four screens, stepped through with BOOT: Today, Week ahead, Review, Inbox.
+// Three screens, stepped through with BOOT: Today, Week ahead, Review. (The
+// Inbox is the band at the top of Today, not a place of its own.)
 //
 //   Today   the ring of today's tasks. Touch the ring to open the task under
 //           the finger (slide to move); hold the middle to complete it.
 //   Week    seven boxes from tomorrow. Touch the ring to pick a day.
 //   Review  what agents handed back. Touch the ring to pick one; hold the
 //           middle to accept it.
-//   Inbox   unsorted tasks. Touch the ring to pick one; hold the middle to
-//           move it to Today.
 //
 // Buttons:
 //   BOOT press   the next screen.
-//   BOOT hold    the same as holding the middle (complete, accept, move);
+//   BOOT hold    the same as holding the middle (complete, accept);
 //                on a screen with nothing to act on, 5 s opens Wi-Fi setup.
 //   PWR press    back to the Today ring; on the Today ring, refresh.
 // PWR held for seconds powers the board off in hardware; nothing uses it.
@@ -72,7 +71,6 @@ static uint8_t ringCount() {
   switch (ui.view) {
     case VIEW_WEEK: return snap.weekValid ? 7 : 0;
     case VIEW_REVIEW: return snap.reviewN;
-    case VIEW_INBOX: return snap.inboxN;
     default: return snap.count;
   }
 }
@@ -81,7 +79,6 @@ static int16_t &selection() {
   switch (ui.view) {
     case VIEW_WEEK: return ui.weekSel;
     case VIEW_REVIEW: return ui.reviewSel;
-    case VIEW_INBOX: return ui.inboxSel;
     default: return ui.sel;
   }
 }
@@ -91,8 +88,6 @@ static const OrbTask *holdTarget() {
   switch (ui.view) {
     case VIEW_REVIEW:
       return ui.reviewSel >= 0 && ui.reviewSel < snap.reviewN ? &snap.review[ui.reviewSel].t : nullptr;
-    case VIEW_INBOX:
-      return ui.inboxSel >= 0 && ui.inboxSel < snap.inboxN ? &snap.inbox[ui.inboxSel] : nullptr;
     case VIEW_TODAY:
       return ui.sel >= 0 && ui.sel < snap.count ? &snap.tasks[ui.sel] : nullptr;
     default:
@@ -103,9 +98,8 @@ static const OrbTask *holdTarget() {
 static void holdDone(uint32_t ms) {
   const OrbTask *t = holdTarget();
   if (!t || t->done) return;
-  Serial.printf("hold: %s on %s\n", ui.view == VIEW_INBOX ? "to today" : "complete", t->title);
-  if (ui.view == VIEW_INBOX) netMoveToToday(t->id);
-  else netComplete(t->id);
+  Serial.printf("hold: complete %s\n", t->title);
+  netComplete(t->id);
   ui.hold = 0;
   if (ui.view == VIEW_TODAY) ui.completedAt = ms;
 }
@@ -131,22 +125,34 @@ static int16_t firstOpen() {
 
 // The snapshot can reorder; keep the same item selected by id.
 static void takeSnapshot() {
-  char today[16] = "", review[16] = "", inbox[16] = "";
+  char today[16] = "", review[16] = "";
   if (ui.sel >= 0 && ui.sel < snap.count) strlcpy(today, snap.tasks[ui.sel].id, 16);
   if (ui.reviewSel >= 0 && ui.reviewSel < snap.reviewN) strlcpy(review, snap.review[ui.reviewSel].t.id, 16);
-  if (ui.inboxSel >= 0 && ui.inboxSel < snap.inboxN) strlcpy(inbox, snap.inbox[ui.inboxSel].id, 16);
+  static uint8_t lastOpen = 0xFF;
+  static char celebratedDay[11] = "";
   if (!netSnapshot(&snap, snapSeq)) return;
   snapSeq = snap.seq;
+  // Inbox zero is Today cleared. The last open task done, on this orb or
+  // on the phone, plays the app's day-cleared arc, at most once a day.
+  if (snap.fetchedMs) {
+    uint8_t open = 0;
+    for (uint8_t i = 0; i < snap.count; i++) if (!snap.tasks[i].done) open++;
+    if (lastOpen != 0xFF && lastOpen > 0 && open == 0 && snap.count > 0 &&
+        strcmp(celebratedDay, snap.today) != 0) {
+      strlcpy(celebratedDay, snap.today, sizeof(celebratedDay));
+      goToday();
+      ui.clearedAt = millis() ? millis() : 1;
+      Serial.println("today cleared");
+    }
+    lastOpen = open;
+  }
   if (today[0]) {
     ui.sel = -1;
     for (uint8_t i = 0; i < snap.count; i++) if (strcmp(snap.tasks[i].id, today) == 0) ui.sel = i;
   }
   if (review[0])
     for (uint8_t i = 0; i < snap.reviewN; i++) if (strcmp(snap.review[i].t.id, review) == 0) ui.reviewSel = i;
-  if (inbox[0])
-    for (uint8_t i = 0; i < snap.inboxN; i++) if (strcmp(snap.inbox[i].id, inbox) == 0) ui.inboxSel = i;
   if (ui.reviewSel >= snap.reviewN) ui.reviewSel = 0;
-  if (ui.inboxSel >= snap.inboxN) ui.inboxSel = 0;
 }
 
 // ---------------- Buttons ----------------
@@ -284,7 +290,7 @@ void loop() {
   static uint32_t lastFrame = 0, wakeUntil = 0;
   if (in.touchBegan || in.aDown || in.bPressed) wakeUntil = ms + 15000;
   // Fast while a finger is down or something breathes; slow at rest.
-  const bool busy = in.touchDown || in.aDown || ui.hold > 0 || ui.completedAt ||
+  const bool busy = in.touchDown || in.aDown || ui.hold > 0 || ui.completedAt || faceCelebrating(ui, ms) ||
                     (ui.refreshAt && ms - ui.refreshAt < 1600) || snap.reviewN;
   const uint32_t frameMs = busy ? 33 : 250;
   if (ms - lastFrame < frameMs) { delay(4); return; }

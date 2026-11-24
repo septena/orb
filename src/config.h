@@ -21,7 +21,7 @@
 // ---------------- Timing ----------------
 static const uint32_t FETCH_EVERY_MS = 30000;   // Today and Review
 static const uint32_t FETCH_RETRY_MS = 10000;   // after a failed fetch
-static const uint32_t EXTRAS_EVERY_MS = 120000; // Week ahead and Inbox
+static const uint32_t EXTRAS_EVERY_MS = 120000; // Week ahead
 static const uint32_t HOLD_COMPLETE_MS = 800;   // hold the middle this long to complete
 
 // ---------------- Brightness ----------------

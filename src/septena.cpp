@@ -53,21 +53,9 @@ static char doneDay[11] = "";
 static char slots[MAX_TASKS][16];
 static uint8_t slotN = 0;
 
-// Verbs waiting to be sent.
-enum Verb : uint8_t { VERB_COMPLETE = 0, VERB_TODAY };
-struct Pending {
-  char id[16];
-  Verb verb;
-};
-static Pending pending[8];
+// Complete verbs waiting to be sent.
+static char pending[8][16];
 static uint8_t pendingCount = 0;
-
-// Inbox tasks moved to Today on this orb today; they stay in the Inbox ring
-// as filled slots, the same advent-calendar rule as Today.
-static OrbTask movedList[MAX_INBOX];
-static uint8_t movedCount = 0;
-static char inboxSlots[MAX_INBOX][16];
-static uint8_t inboxSlotN = 0;
 static volatile bool extrasAsked = true;
 
 // ---------------- Session ----------------
@@ -118,11 +106,8 @@ bool netSnapshot(Snapshot *out, uint32_t have) {
 void netRefreshNow() { refreshAsked = true; extrasAsked = true; }
 void netToggleSetup() { setupToggle = true; }
 
-static void queueVerb(const char *id, Verb v) {
-  if (pendingCount >= 8) return;
-  strlcpy(pending[pendingCount].id, id, 16);
-  pending[pendingCount].verb = v;
-  pendingCount++;
+static void queueComplete(const char *id) {
+  if (pendingCount < 8) strlcpy(pending[pendingCount++], id, 16);
 }
 
 void netComplete(const char *id) {
@@ -143,21 +128,7 @@ void netComplete(const char *id) {
     t.done = true;
     found = true;
   }
-  if (found) { queueVerb(id, VERB_COMPLETE); lockedBump(); }
-  xSemaphoreGive(lock);
-}
-
-void netMoveToToday(const char *id) {
-  xSemaphoreTake(lock, portMAX_DELAY);
-  for (uint8_t i = 0; i < board.inboxN; i++) {
-    OrbTask &t = board.inbox[i];
-    if (strcmp(t.id, id) != 0 || t.done) continue;
-    t.done = true;
-    if (movedCount < MAX_INBOX) movedList[movedCount++] = t;
-    queueVerb(id, VERB_TODAY);
-    lockedBump();
-    break;
-  }
+  if (found) { queueComplete(id); lockedBump(); }
   xSemaphoreGive(lock);
 }
 
@@ -426,8 +397,6 @@ static bool fetchToday() {
     xSemaphoreTake(lock, portMAX_DELAY);
     doneCount = 0;
     slotN = 0;
-    movedCount = 0;
-    inboxSlotN = 0;
     xSemaphoreGive(lock);
     strlcpy(doneDay, day, sizeof(doneDay));
   }
@@ -494,47 +463,41 @@ static bool fetchToday() {
   return true;
 }
 
-// Sends one waiting verb. A refusal puts the task back.
+// Sends one waiting complete verb. A refusal puts the task back.
 static void sendPending() {
-  Pending p;
+  char id[16];
   xSemaphoreTake(lock, portMAX_DELAY);
   if (!pendingCount) { xSemaphoreGive(lock); return; }
-  p = pending[0];
+  strlcpy(id, pending[0], sizeof(id));
   xSemaphoreGive(lock);
 
-  const char *path = p.verb == VERB_TODAY ? "/today" : "/complete";
-  const int code = authed("POST", String("/v1/tasks/") + p.id + path, "", nullptr);
+  const int code = authed("POST", String("/v1/tasks/") + id + "/complete", "", nullptr);
   const bool ok = code >= 200 && code < 300;
   if (!ok && code < 0) { vTaskDelay(pdMS_TO_TICKS(2000)); return; }   // no answer: keep it queued
 
   xSemaphoreTake(lock, portMAX_DELAY);
-  memmove(&pending[0], &pending[1], sizeof(Pending) * (pendingCount - 1));
+  memmove(pending[0], pending[1], sizeof(pending[0]) * (pendingCount - 1));
   pendingCount--;
   if (!ok) {
-    OrbTask *list = p.verb == VERB_TODAY ? movedList : doneList;
-    uint8_t &count = p.verb == VERB_TODAY ? movedCount : doneCount;
-    for (uint8_t i = 0; i < count; i++) {
-      if (strcmp(list[i].id, p.id) != 0) continue;
-      memmove(&list[i], &list[i + 1], sizeof(OrbTask) * (count - i - 1));
-      count--;
+    for (uint8_t i = 0; i < doneCount; i++) {
+      if (strcmp(doneList[i].id, id) != 0) continue;
+      memmove(&doneList[i], &doneList[i + 1], sizeof(OrbTask) * (doneCount - i - 1));
+      doneCount--;
       break;
     }
     for (uint8_t i = 0; i < board.count; i++)
-      if (strcmp(board.tasks[i].id, p.id) == 0) board.tasks[i].done = false;
+      if (strcmp(board.tasks[i].id, id) == 0) board.tasks[i].done = false;
     for (uint8_t i = 0; i < board.reviewN; i++)
-      if (strcmp(board.review[i].t.id, p.id) == 0) board.review[i].t.done = false;
-    for (uint8_t i = 0; i < board.inboxN; i++)
-      if (strcmp(board.inbox[i].id, p.id) == 0) board.inbox[i].done = false;
+      if (strcmp(board.review[i].t.id, id) == 0) board.review[i].t.done = false;
     lockedBump();
   }
   xSemaphoreGive(lock);
-  Serial.printf("%s %s: %d\n", p.verb == VERB_TODAY ? "today" : "complete", p.id, code);
-  if (!ok) setError(code == 401 ? "Signed out of Septena" : "Could not save. Try again.");
+  Serial.printf("complete %s: %d\n", id, code);
+  if (!ok) setError(code == 401 ? "Signed out of Septena" : "Could not complete. Try again.");
   refreshAsked = true;
-  extrasAsked = true;
 }
 
-// ---------------- Week ahead and Inbox ----------------
+// ---------------- Week ahead ----------------
 
 // "2026-11-24" + k days, through mktime at noon (no DST edge).
 static void addDays(const char *ymd, int k, char *out) {
@@ -563,12 +526,6 @@ static bool fetchExtras() {
   JsonDocument up(&psram);
   const int ucode = authed("GET", "/v1/tasks?view=upcoming&limit=200", "", &up, &ufilter);
 
-  JsonDocument ifilter;
-  ifilter["total"] = true;
-  JsonObject inf = ifilter["tasks"].add<JsonObject>();
-  for (const char *k : {"id", "title", "area", "inbox", "deadline", "starred"}) inf[k] = true;
-  JsonDocument inbox(&psram);
-  const int icode = authed("GET", "/v1/tasks?view=inbox&limit=" + String(MAX_INBOX), "", &inbox, &ifilter);
 
   static WeekDay week[7];
   if (ucode == 200) {
@@ -596,21 +553,10 @@ static bool fetchExtras() {
     memcpy(board.week, week, sizeof(week));
     board.weekValid = true;
   }
-  if (icode == 200) {
-    static OrbTask open[MAX_INBOX], merged[MAX_INBOX];
-    uint8_t openN = 0;
-    for (JsonObject o : inbox["tasks"].as<JsonArray>()) {
-      if (openN >= MAX_INBOX) break;
-      fillTask(open[openN++], o);
-    }
-    board.inboxN = mergeSlots(inboxSlots, inboxSlotN, MAX_INBOX, movedList, movedCount, open, openN, merged);
-    memcpy(board.inbox, merged, sizeof(OrbTask) * board.inboxN);
-    board.inboxTotal = inbox["total"] | openN;
-  }
   lockedBump();
   xSemaphoreGive(lock);
-  Serial.printf("extras: week %s, inbox %u (%d)\n", ucode == 200 ? "ok" : "failed", board.inboxN, icode);
-  return ucode == 200 && icode == 200;
+  Serial.printf("week: %s\n", ucode == 200 ? "ok" : "failed");
+  return ucode == 200;
 }
 
 // ---------------- Wi-Fi ----------------

@@ -570,23 +570,54 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
   drawItem(s, label, t, s.review[sel].note, "Hold to accept", "Accepted", ui.hold);
 }
 
-static void drawInbox(const Snapshot &s, const UiState &ui, uint32_t ms) {
-  if (!s.inboxN) {
-    txtCenter(inter_small, "INBOX", CX, CY - 104, MUTED, 2);
-    txtCenter(inter_title, "Inbox zero", CX, CY, s.accent);
-    return;
+// Today cleared: the app's `.arc` flourish (CommitMotion.swift), orbiting the
+// ring the way it orbits the day dial on the phone. One clockwise turn from
+// the top in 0.8 s, ease-in-out; a comet head in the accent with a tail over
+// the last 22% of the turn, a soft glow under a crisp line; fade in over
+// 0.12 s, fade out over 0.4 s from just before the end.
+static const uint32_t ARC_TRAVEL_MS = 800, ARC_FADE_IN_MS = 120, ARC_FADE_OUT_MS = 400;
+static const float ARC_R = MARK_R;
+
+static float easeInOut(float x) { return x < 0.5f ? 2 * x * x : 1 - powf(-2 * x + 2, 2) / 2; }
+
+bool faceCelebrating(const UiState &ui, uint32_t ms) {
+  return ui.clearedAt && ms - ui.clearedAt < ARC_TRAVEL_MS + ARC_FADE_OUT_MS;
+}
+
+static void drawArcFlourish(const Snapshot &s, const UiState &ui, uint32_t ms) {
+  if (!faceCelebrating(ui, ms) || !px) return;
+  const uint32_t el = ms - ui.clearedAt;
+  const float t = easeInOut(fminf(1.0f, (float)el / ARC_TRAVEL_MS));
+  float op = fminf(1.0f, (float)el / ARC_FADE_IN_MS);
+  const uint32_t outFrom = ARC_TRAVEL_MS - 50;
+  if (el > outFrom) op *= fmaxf(0, 1 - (float)(el - outFrom) / ARC_FADE_OUT_MS);
+  if (op <= 0) return;
+  const float tail0 = fmaxf(0, t - 0.22f);
+  uint16_t *fb = gfx->fb();
+  for (uint32_t k = 0; k < pxCount; k++) {
+    const RingPx &p = px[k];
+    const float r = p.r16 / 16.0f;
+    const float dr = fabsf(r - ARC_R);
+    if (dr > 7) continue;
+    const float a = p.ang / 65536.0f;
+    if (a < tail0 || a > t) continue;
+    // The tail thins toward its end.
+    const float along = t > tail0 ? (a - tail0) / (t - tail0) : 1;
+    const float glow = fmaxf(0, 1 - dr / 7) * 0.5f;
+    const float crisp = fminf(1, fmaxf(0, 1.75f - dr)) * 0.9f;
+    const float al = fmaxf(glow, crisp) * op * (0.35f + 0.65f * along);
+    fb[p.idx] = blend565(fb[p.idx], s.accent, (uint8_t)(fminf(al, 1) * 255));
   }
-  static SegStyle st[MAX_INBOX];
-  for (uint8_t i = 0; i < s.inboxN; i++) {
-    const OrbTask &t = s.inbox[i];
-    st[i] = {t.done ? s.accent : MUTED, !t.done, 0, false, t.starred, (uint16_t)(t.starred ? STARRED : 0)};
-  }
-  const int16_t sel = ui.inboxSel >= 0 && ui.inboxSel < s.inboxN ? ui.inboxSel : 0;
-  const OrbTask &t = s.inbox[sel];
-  drawRing(st, s.inboxN, sel, t.done ? -1 : ui.hold, s.accent, ms);
-  char label[48];
-  snprintf(label, sizeof(label), "INBOX %u OF %u", sel + 1, s.inboxN);
-  drawItem(s, label, t, "", "Hold to move to Today", "On Today", ui.hold);
+  const float ang = t * 2 * (float)M_PI;
+  const float hx = CX + sinf(ang) * ARC_R, hy = CY - cosf(ang) * ARC_R;
+  for (int16_t y = (int16_t)(hy - 12); y <= (int16_t)(hy + 12); y++)
+    for (int16_t x = (int16_t)(hx - 12); x <= (int16_t)(hx + 12); x++) {
+      const float d = hypotf(x + 0.5f - hx, y + 0.5f - hy);
+      const float al = fminf(1, fmaxf(0, 9.5f - d)) * op;
+      if (al <= 0) continue;
+      uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
+      dst = blend565(dst, s.accent, (uint8_t)(al * 255));
+    }
 }
 
 static void drawCentered(const char *title, const char *l1, const char *l2, const char *big,
@@ -643,10 +674,10 @@ void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
   switch (ui.view) {
     case VIEW_WEEK: drawWeek(s, ui, ms); break;
     case VIEW_REVIEW: drawReview(s, ui, ms); break;
-    case VIEW_INBOX: drawInbox(s, ui, ms); break;
     default:
       if (ui.sel >= 0 && ui.sel < s.count) drawTask(s, ui, ms);
       else drawHome(s, ui, ms);
+      drawArcFlourish(s, ui, ms);
   }
   drawPager(ui.view);
 }
