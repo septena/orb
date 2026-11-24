@@ -18,12 +18,16 @@ completed task fills its slot rather than leaving the ring.
 | hollow | in the Inbox |
 | white, breathing | waits in Review (an agent finished it) |
 
-A dot inside the ring marks a task: red overdue, yellow due today, gold
-starred. The accent is the one you picked in Septena (Settings, Display). Under
+A star on a slot is a starred task. A thin line just inside a slot is its
+deadline: short and grey within 7 days, longer and red today, the whole slot
+in red when overdue (the apps use red for both).
+
+The accent is the one you picked in Septena (Settings, Display). Under
 Colorful, the default, it is Persimmon, the brand color.
 
 The middle shows the time, how many tasks are left, and one line of what is
-overdue, due today or stuck. Over the time: how many hand-offs wait in Review.
+overdue or due today, else stuck, else
+the next deadline this week. Over the time: how many hand-offs wait in Review.
 
 What happens elsewhere shows on an idle ring, one thing at a time:
 

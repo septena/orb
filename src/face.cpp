@@ -25,21 +25,23 @@ static const uint16_t OPEN = rgb(0x4A, 0x49, 0x46);
 static const uint16_t TRACK = rgb(0x2A, 0x2A, 0x28);
 static const uint16_t STUCK = rgb(0xE0, 0xA3, 0x3A);
 // Semantic colors, from the registry's DESIGN_TOKENS (dark appearance):
-// overdueRed = systemRed, todayAccent for due today, systemYellow for starred.
+// overdueRed = systemRed for overdue and due today (the apps use it for both),
+// systemYellow for starred.
 static const uint16_t OVERDUE = rgb(0xFF, 0x45, 0x3A);
-static const uint16_t DUE_TODAY = rgb(0xF5, 0xC7, 0x21);
 static const uint16_t STARRED = rgb(0xFF, 0xD6, 0x0A);
 
 static const int16_t CX = SCR_W / 2, CY = SCR_H / 2;
 // Bands, in px from the center.
 static const float RING_IN = 185, RING_OUT = 215;     // the task ring
 static const float HOLLOW = 3.0f;                      // open-task outline width
+static const float DUE_IN = 176.5f, DUE_OUT = 180;     // deadline line, just inside the ring
+static const int DUE_SOON_DAYS = 7;
 static const float SEL_IN = 221, SEL_OUT = 226;       // selection mark
 static const float MARK_R = (RING_IN + RING_OUT) / 2, MARK_DOT = 4.5f;  // marks sit on the segment
 static const float PROG_IN = 150, PROG_OUT = 156;     // hold-to-complete
 static const float BAND_IN = PROG_IN - 2, BAND_OUT = SEL_OUT + 2;
 
-enum Mark : uint8_t { MARK_NONE = 0, MARK_STARRED, MARK_DUE, MARK_OVERDUE };
+enum Due : uint8_t { DUE_NONE = 0, DUE_SOON, DUE_TODAY, DUE_OVER };
 
 struct RingPx {
   uint32_t idx;    // framebuffer index
@@ -167,18 +169,22 @@ static uint16_t segColor(const Snapshot &s, const OrbTask &t) {
 
 static bool segHollow(const OrbTask &t) { return !t.done && !t.review; }
 
-static Mark markOf(const Snapshot &s, const OrbTask &t) {
-  if (t.done) return MARK_NONE;
-  if (t.deadline[0] && s.today[0]) {
-    const int c = strcmp(t.deadline, s.today);
-    if (c < 0) return MARK_OVERDUE;
-    if (c == 0) return MARK_DUE;
-  }
-  return t.starred ? MARK_STARRED : MARK_NONE;
+// Days since 1970-01-01 of a "YYYY-MM-DD", or INT32_MIN.
+static int32_t dayNumber(const char *ymd) {
+  int y, m, d;
+  if (sscanf(ymd, "%d-%d-%d", &y, &m, &d) != 3) return INT32_MIN;
+  y -= m <= 2;
+  const int era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400;
+  const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
 }
 
-static uint16_t markColor(Mark m) {
-  return m == MARK_OVERDUE ? OVERDUE : m == MARK_DUE ? DUE_TODAY : STARRED;
+// Where the deadline stands against the server's today.
+static Due dueOf(const Snapshot &s, const OrbTask &t) {
+  if (t.done || !t.deadline[0] || !s.today[0]) return DUE_NONE;
+  const int32_t d = dayNumber(t.deadline), now = dayNumber(s.today);
+  if (d == INT32_MIN || now == INT32_MIN) return DUE_NONE;
+  return d < now ? DUE_OVER : d == now ? DUE_TODAY : d - now <= DUE_SOON_DAYS ? DUE_SOON : DUE_NONE;
 }
 
 // A five-point star (outer radius r), point up, anti-aliased by 4x4
@@ -222,12 +228,21 @@ struct SegStyle {
   bool breathe;         // Review: the fill pulses
   bool star;            // the mark is a star, not a dot
   uint16_t mark;        // mark color, 0 = none
+  uint16_t due;         // deadline line color, 0 = none
+  float dueLen;         // its share of the slot's width
 };
 
 static SegStyle styleOf(const Snapshot &s, const OrbTask &t) {
-  SegStyle st = {segColor(s, t), segHollow(t), 0, t.review && !t.done, t.starred, 0};
-  const Mark m = markOf(s, t);
-  if (m != MARK_NONE) st.mark = markColor(m);
+  SegStyle st = {segColor(s, t), segHollow(t), 0, t.review && !t.done, true, 0, 0, 0};
+  if (t.starred && !t.done) st.mark = STARRED;
+  // The line grows as the deadline nears: grey and short this week, red and
+  // longer today, the whole slot once it is overdue.
+  switch (dueOf(s, t)) {
+    case DUE_SOON: st.due = MUTED; st.dueLen = 0.3f; break;
+    case DUE_TODAY: st.due = OVERDUE; st.dueLen = 0.55f; break;
+    case DUE_OVER: st.due = OVERDUE; st.dueLen = 1; break;
+    default: break;
+  }
   return st;
 }
 
@@ -301,6 +316,17 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
         if (o < a) a = o;
       }
       if (a) fb[p.idx] = blend565(fb[p.idx], colors[seg], a);
+    } else if (r >= DUE_IN - 1 && r <= DUE_OUT + 1) {
+      const float turn = p.ang / 65536.0f;
+      const int8_t seg = segAt[p.ang * BUCKETS >> 16];
+      if (seg < 0 || seg >= n || !st[seg].due) continue;
+      const float half = (a1[seg] - a0[seg]) / 2 * st[seg].dueLen;
+      const float off = (half - fabsf(turn - (a0[seg] + a1[seg]) / 2)) * 2 * (float)M_PI * r;
+      const uint8_t aR = edgeAlpha(r, DUE_IN, DUE_OUT), aA = edgeAlpha(off, 0, 1e6f);
+      uint16_t c = st[seg].due;
+      if (dim && seg != sel) c = blend565(BLACK, c, 110);
+      const uint8_t a = aR < aA ? aR : aA;
+      if (a) fb[p.idx] = blend565(fb[p.idx], c, a);
     } else if (r >= SEL_IN - 1 && r <= SEL_OUT + 1) {
       if (sel < 0) continue;
       const int8_t seg = segAt[p.ang * BUCKETS >> 16];
@@ -480,6 +506,8 @@ static const ReviewItem *cardItem(const Snapshot &s, const UiState &ui) {
 static void drawItem(const Snapshot &s, const char *label, const OrbTask &t, const char *note,
                      const char *holdHint, const char *doneHint, float hold);
 
+static void dayName(const char *ymd, char *out, size_t cap);
+
 static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (const ReviewItem *r = cardItem(s, ui)) {
     drawTodayRing(s, ui, -1, !r->t.done && ui.hold > 0 ? ui.hold : -1, ms);
@@ -524,14 +552,16 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
     return;
   }
   uint8_t open = 0, stuck = 0, overdue = 0, due = 0;
+  char next[11] = "";          // the nearest deadline this week
   for (uint8_t i = 0; i < s.count; i++) {
     const OrbTask &t = s.tasks[i];
     if (t.done) continue;
     open++;
     if (t.days >= 7) stuck++;
-    const Mark m = markOf(s, t);
-    if (m == MARK_OVERDUE) overdue++;
-    if (m == MARK_DUE) due++;
+    const Due d = dueOf(s, t);
+    if (d == DUE_OVER) overdue++;
+    if (d == DUE_TODAY) due++;
+    if (d == DUE_SOON && (!next[0] || strcmp(t.deadline, next) < 0)) strlcpy(next, t.deadline, sizeof(next));
   }
   if (!s.count || !open) {
     txtCenter(inter_title, "Today is clear", CX, CY + 30, s.accent);
@@ -552,8 +582,13 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   uint16_t col = MUTED;
   if (overdue && due) { snprintf(note, sizeof(note), "%u overdue, %u due today", overdue, due); col = OVERDUE; }
   else if (overdue) { snprintf(note, sizeof(note), "%u overdue", overdue); col = OVERDUE; }
-  else if (due) { snprintf(note, sizeof(note), "%u due today", due); col = DUE_TODAY; }
+  else if (due) { snprintf(note, sizeof(note), "%u due today", due); col = OVERDUE; }
   else if (stuck) { snprintf(note, sizeof(note), "%u stuck 7+ days", stuck); col = STUCK; }
+  else if (next[0]) {
+    char when[24];
+    dayName(next, when, sizeof(when));
+    snprintf(note, sizeof(note), "Next due %s", when);
+  }
   if (note[0]) txtCenter(inter_body, note, CX, CY + 128, col);
   drawStatusLine(s, ui, ms);
 }
@@ -598,13 +633,18 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
 
   char meta[40] = "";
   uint16_t mcol = MUTED;
-  const Mark mk = markOf(s, t);
+  const Due mk = dueOf(s, t);
   char when[16] = "";
   if (t.deadline[0]) shortDate(t.deadline, when, sizeof(when));
   if (t.done) { strlcpy(meta, "Done", sizeof(meta)); mcol = s.accent; }
   else if (t.review) { strlcpy(meta, "Ready for review", sizeof(meta)); mcol = INK; }
-  else if (mk == MARK_OVERDUE) { snprintf(meta, sizeof(meta), "Overdue, was due %s", when); mcol = OVERDUE; }
-  else if (mk == MARK_DUE) { strlcpy(meta, "Due today", sizeof(meta)); mcol = DUE_TODAY; }
+  else if (mk == DUE_OVER) { snprintf(meta, sizeof(meta), "Overdue, was due %s", when); mcol = OVERDUE; }
+  else if (mk == DUE_TODAY) { strlcpy(meta, "Due today", sizeof(meta)); mcol = OVERDUE; }
+  else if (mk == DUE_SOON && t.days < 7) {
+    char day[24];
+    dayName(t.deadline, day, sizeof(day));
+    snprintf(meta, sizeof(meta), "Due %s", day);
+  }
   else if (t.days >= 1) {
     snprintf(meta, sizeof(meta), "On Today %u day%s", t.days, t.days == 1 ? "" : "s");
     if (t.days >= 7) mcol = STUCK;
@@ -647,7 +687,7 @@ static void drawWeek(const Snapshot &s, const UiState &ui, uint32_t ms) {
   for (uint8_t k = 0; k < 7; k++) {
     const WeekDay &w = s.week[k];
     st[k] = {s.accent, true, w.count ? 0.15f + 0.85f * w.count / most : 0, false, false,
-             (uint16_t)(w.due ? OVERDUE : 0)};
+             (uint16_t)(w.due ? OVERDUE : 0), 0, 0};
   }
   const int16_t sel = ui.weekSel >= 0 && ui.weekSel < 7 ? ui.weekSel : 0;
   drawRing(st, 7, sel, -1, s.accent, ms);
@@ -710,7 +750,7 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
   SegStyle st[MAX_REVIEW];
   for (uint8_t i = 0; i < s.reviewN; i++) {
     const OrbTask &t = s.review[i].t;
-    st[i] = {t.done ? s.accent : INK, false, 0, !t.done, false, 0};
+    st[i] = {t.done ? s.accent : INK, false, 0, !t.done, false, 0, 0, 0};
   }
   const int16_t sel = ui.reviewSel >= 0 && ui.reviewSel < s.reviewN ? ui.reviewSel : 0;
   const OrbTask &t = s.review[sel].t;

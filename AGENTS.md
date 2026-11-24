@@ -38,7 +38,8 @@ the orb shows a new code.
 
 Task rules stay on the server. The orb never decides what is on Today or in
 Review. Two thresholds do live in `face.cpp`: stuck at 7 days on Today, and
-overdue or due from the deadline and the server's `today`. Do not add a third.
+overdue, due today or due within 7 days from the deadline and the server's
+`today`. Do not add a third.
 Move one to the server instead.
 
 ## Before you build
