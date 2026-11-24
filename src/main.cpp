@@ -294,7 +294,6 @@ static void takeSnapshot() {
     }
   }
 }
-}
 
 // Shows what arrived, one thing at a time, only on an idle Today ring and
 // never at night: then the ring and the count say it.
