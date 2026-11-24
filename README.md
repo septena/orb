@@ -37,7 +37,8 @@ stuck.
 
 On first start the orb shows an 8-character code. In Septena open Settings,
 then **Approve a sign-in**, and enter it. The orb then holds an ordinary app
-session; sign it out from Septena's device list.
+session. It does not show in Septena's Devices & Access list yet (septena
+issue #358), so it cannot be signed out from there.
 
 ## Build and flash
 
