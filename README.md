@@ -51,6 +51,12 @@ ring once. At most once a day.
 | hold BOOT | same as holding the middle; on a screen with nothing to act on, 5 s opens Wi-Fi setup |
 | PWR | back to the Today ring; on the Today ring, refresh |
 
+A task on Today that is completed somewhere else pulses its slot and is named
+in the middle for 2.5 seconds, on the Today ring only.
+
+What it is for: [docs/PRODUCT.md](docs/PRODUCT.md). What comes next:
+[docs/ROADMAP.md](docs/ROADMAP.md).
+
 Left alone for 20 s, every screen goes back to the Today ring.
 
 ## Sign in
@@ -80,7 +86,8 @@ Wi-Fi networks can be built in through `src/secrets.h` (copy
 
 ## Data
 
-The orb talks to `api.septena.app` over TLS: `GET /v1/tasks?view=today`,
-`GET /v1/tasks?view=review` and `POST /v1/tasks/<id>/complete`, the same
-thin-client API the Apple Watch uses. Titles and area names only; notes are
-dropped on the device as the response is parsed.
+The orb talks to `api.septena.app` over TLS, the thin-client API the Apple
+Watch uses: `GET /v1/tasks` with the views `today`, `review` and `completed`
+every 30 seconds, `upcoming` every 2 minutes, and
+`POST /v1/tasks/<id>/complete`. It keeps titles, area names, dates and the
+agent's review note. Task notes are dropped as the response is parsed.

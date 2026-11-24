@@ -3,8 +3,8 @@
 ## Which board
 
 Waveshare ESP32-S3-Touch-AMOLED-1.75 round only (`amoled-175-round`).
-`pin_config.h`, `board_display.*`, `board_input.*` and `text.*` are copied
-unchanged from tinyarcana (61a031f); `provision.*` and the Wi-Fi loop from
+`pin_config.h`, `board_display.*` and `board_input.*` are copied unchanged
+from tinyarcana (61a031f); `text.*` started there and has changed since; `provision.*` and the Wi-Fi loop from
 tinytram (a1471c4). Do not change a pin without a source.
 
 Read the MAC before every flash. The desk has several identical boards with
@@ -36,8 +36,15 @@ sign-in is the device code flow (`/v1/auth/device/start` + `/poll`, ADR
 token is written before anything else. 401 on refresh means signed out, and
 the orb shows a new code.
 
-Task rules stay on the server. The orb never decides what is on Today, what
-is stuck or what is in Review; it draws what the API returns.
+Task rules stay on the server. The orb never decides what is on Today or in
+Review. Two thresholds do live in `face.cpp`: stuck at 7 days on Today, and
+overdue or due from the deadline and the server's `today`. Do not add a third.
+Move one to the server instead.
+
+## Before you build
+
+Read `docs/PRODUCT.md` (principles) and `docs/ROADMAP.md` (order, arrival
+rules, the audio pin warning).
 
 ## Generated files
 
