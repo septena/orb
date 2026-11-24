@@ -48,15 +48,29 @@ static bool everConnected = false;
 
 // Tasks completed on this orb today. The server drops a completed task from
 // Today, so the orb keeps its own copy to draw the ring as a day's progress.
-static OrbTask doneList[MAX_TASKS];
+static OrbTask *doneList = nullptr;   // MAX_TASKS, in PSRAM (netBegin)
 static uint8_t doneCount = 0;
 static char doneDay[11] = "";
 // The day's slot order, by task id. See fetchToday.
 static char slots[MAX_TASKS][16];
 static uint8_t slotN = 0;
 
-// Complete verbs waiting to be sent.
-static char pending[8][16];
+// Internal RAM is for TLS: the two connections leave about 34 KB. Task lists
+// go to PSRAM.
+static OrbTask *psTasks() {
+  return (OrbTask *)heap_caps_calloc(MAX_TASKS, sizeof(OrbTask), MALLOC_CAP_SPIRAM);
+}
+
+// Verbs waiting to be sent.
+enum Verb : uint8_t { V_COMPLETE = 0, V_ACCEPT, V_SEND_BACK, V_ANSWER };
+struct PendingVerb {
+  Verb verb;
+  char id[16];
+  char key[28];         // accept, send back: the hand-off the user saw
+  uint16_t turnSeq;     // answer
+  uint8_t option;       // answer
+};
+static PendingVerb pending[8];
 static uint8_t pendingCount = 0;
 static volatile bool extrasAsked = true;
 
@@ -108,8 +122,26 @@ bool netSnapshot(Snapshot *out, uint32_t have) {
 void netRefreshNow() { refreshAsked = true; extrasAsked = true; }
 void netToggleSetup() { setupToggle = true; }
 
-static void queueComplete(const char *id) {
-  if (pendingCount < 8) strlcpy(pending[pendingCount++], id, 16);
+static void queueVerb(Verb verb, const char *id, const ReviewItem *r, uint8_t option) {
+  if (pendingCount >= 8) return;
+  PendingVerb &p = pending[pendingCount++];
+  memset(&p, 0, sizeof(p));
+  p.verb = verb;
+  strlcpy(p.id, id, sizeof(p.id));
+  if (r) { strlcpy(p.key, r->key, sizeof(p.key)); p.turnSeq = r->turnSeq; }
+  p.option = option;
+}
+
+// The waiting item of a task, not handled yet. Call with the lock held.
+static ReviewItem *waiting(const char *id) {
+  for (uint8_t i = 0; i < board.reviewN; i++)
+    if (strcmp(board.review[i].t.id, id) == 0 && board.review[i].handled == HANDLED_NO) return &board.review[i];
+  return nullptr;
+}
+
+static void setHandled(ReviewItem &r, Handled h) {
+  r.handled = h;
+  r.t.done = h != HANDLED_NO;
 }
 
 void netComplete(const char *id) {
@@ -124,13 +156,32 @@ void netComplete(const char *id) {
     break;
   }
   // A Review task need not be on Today.
-  for (uint8_t i = 0; i < board.reviewN; i++) {
-    OrbTask &t = board.review[i].t;
-    if (strcmp(t.id, id) != 0 || t.done) continue;
-    t.done = true;
-    found = true;
+  ReviewItem *r = waiting(id);
+  const bool accept = r && !r->question;
+  if (accept) { setHandled(*r, HANDLED_ACCEPTED); found = true; }
+  if (found) { queueVerb(accept ? V_ACCEPT : V_COMPLETE, id, accept ? r : nullptr, 0); lockedBump(); }
+  xSemaphoreGive(lock);
+}
+
+void netSendBack(const char *id) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  ReviewItem *r = waiting(id);
+  if (r && !r->question) {
+    setHandled(*r, HANDLED_SENT_BACK);
+    queueVerb(V_SEND_BACK, id, r, 0);
+    lockedBump();
   }
-  if (found) { queueComplete(id); lockedBump(); }
+  xSemaphoreGive(lock);
+}
+
+void netAnswer(const char *id, uint8_t option) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  ReviewItem *r = waiting(id);
+  if (r && r->question && option < r->optionN) {
+    setHandled(*r, HANDLED_ANSWERED);
+    queueVerb(V_ANSWER, id, r, option);
+    lockedBump();
+  }
   xSemaphoreGive(lock);
 }
 
@@ -413,39 +464,35 @@ static void fillDone(OrbTask &t, JsonObject o) {
 // The first good read after a start is the baseline and announces nothing.
 // A failed read changes nothing. See docs/ROADMAP.md.
 
-// A hand-off is new when its task was not in Review on the last good read, or
-// when the agent handed it over again since (a new reviewAt).
-static void noteReviews(JsonArray list) {
-  static const uint8_t MAX_SEEN = 50;
-  static char ids[MAX_SEEN][16], ats[MAX_SEEN][28];
-  static uint8_t n = 0;
+// A request is new when its key was not on the last good read: the task with
+// reviewAt, or the task with the question's turn. `list` is questions first.
+static const uint8_t MAX_KEYS = 60;
+struct WaitKey { char key[48]; char id[16]; bool question; };
+
+static void noteWaiting(const WaitKey *list, uint8_t listN) {
+  static WaitKey *seen = nullptr;
+  static uint8_t seenN = 0;
   static bool baseline = false;
-  static char nextIds[MAX_SEEN][16], nextAts[MAX_SEEN][28];
-  uint8_t nextN = 0, fresh = 0;
-  char newest[16] = "";
-  for (JsonObject o : list) {
-    if (nextN >= MAX_SEEN) break;
-    const char *id = o["id"] | "", *at = o["reviewAt"] | "";
-    int16_t was = -1;
-    for (uint8_t i = 0; i < n; i++) if (strcmp(ids[i], id) == 0) { was = i; break; }
-    const bool again = was >= 0 && at[0] && ats[was][0] && strcmp(ats[was], at) != 0;
-    if (baseline && (was < 0 || again)) {
-      if (!fresh) strlcpy(newest, id, sizeof(newest));
-      fresh++;
-    }
-    strlcpy(nextIds[nextN], id, 16);
-    strlcpy(nextAts[nextN], at, 28);
-    nextN++;
+  if (!seen) seen = (WaitKey *)heap_caps_calloc(MAX_KEYS, sizeof(WaitKey), MALLOC_CAP_SPIRAM);
+  if (!seen) return;
+  uint8_t fresh = 0;
+  const WaitKey *newest = nullptr;
+  for (uint8_t i = 0; baseline && i < listN; i++) {
+    bool known = false;
+    for (uint8_t k = 0; k < seenN; k++) if (strcmp(seen[k].key, list[i].key) == 0) { known = true; break; }
+    if (known) continue;
+    if (!newest) newest = &list[i];
+    fresh++;
   }
-  memcpy(ids, nextIds, sizeof(ids));
-  memcpy(ats, nextAts, sizeof(ats));
-  n = nextN;
+  memcpy(seen, list, sizeof(WaitKey) * listN);
+  seenN = listN;
   baseline = true;
   if (!fresh) return;
   board.reviewNew.seq++;
   board.reviewNew.n = fresh;
-  strlcpy(board.reviewNew.id, newest, sizeof(board.reviewNew.id));
-  Serial.printf("arrived: %u in review\n", fresh);
+  board.reviewNew.question = newest->question;
+  strlcpy(board.reviewNew.id, newest->id, sizeof(board.reviewNew.id));
+  Serial.printf("arrived: %u waiting, %s first\n", fresh, newest->question ? "a question" : "a review");
 }
 
 // The added view lists what was created in the last 24 hours, by the user on
@@ -520,6 +567,15 @@ static bool fetchToday() {
   code = authed("GET", "/v1/tasks?view=review&limit=50", "", &review, &rfilter);
   const bool reviewOk = code == 200;
 
+  JsonDocument qfilter;
+  JsonObject qf = qfilter["tasks"].add<JsonObject>();
+  for (const char *k : {"id", "title", "area", "inbox", "deadline", "starred", "question", "options", "turnSeq"}) qf[k] = true;
+  JsonDocument questions(&psram);
+  code = authed("GET", "/v1/tasks?view=questions&limit=50", "", &questions, &qfilter);
+  // 400: a backend without the view. Then there are no questions to show.
+  const bool questionsOk = code == 200 || code == 400;
+  const bool waitOk = reviewOk && questionsOk;
+
   // Done today, from the server: the completed view is newest first, so stop
   // at the first task completed before today. completedAt is local time in
   // the user's zone, so its date part compares with `today`.
@@ -531,7 +587,7 @@ static bool fetchToday() {
   const bool completedOk = code == 200;
   // A failed read keeps the last good list: an empty one would blank the
   // filled slots until the next fetch (seen: a truncated response).
-  static OrbTask serverDone[MAX_TASKS];
+  static OrbTask *serverDone = psTasks();
   static uint8_t serverDoneN = 0;
   static char serverDoneDay[11] = "";
   if (completedOk) {
@@ -545,7 +601,7 @@ static bool fetchToday() {
     }
   }
 
-  static OrbTask fresh[MAX_TASKS];
+  static OrbTask *fresh = psTasks();
   uint8_t n = 0;
   if (strcmp(day, doneDay) != 0) {
     xSemaphoreTake(lock, portMAX_DELAY);
@@ -555,22 +611,23 @@ static bool fetchToday() {
     strlcpy(doneDay, day, sizeof(doneDay));
   }
 
-  static OrbTask open[MAX_TASKS];
+  static OrbTask *open = psTasks();
   uint8_t openN = 0;
   for (JsonObject o : today["tasks"].as<JsonArray>()) {
     if (openN >= MAX_TASKS) break;
     fillTask(open[openN], o);
-    if (reviewOk) {
-      for (JsonObject r : review["tasks"].as<JsonArray>()) {
+    if (waitOk) {
+      for (JsonObject r : review["tasks"].as<JsonArray>())
         if (strcmp(r["id"] | "", open[openN].id) == 0) { open[openN].review = true; break; }
-      }
+      for (JsonObject r : questions["tasks"].as<JsonArray>())
+        if (strcmp(r["id"] | "", open[openN].id) == 0) { open[openN].review = true; break; }
     }
     openN++;
   }
 
   xSemaphoreTake(lock, portMAX_DELAY);
   // Done = the server's list plus completions from this orb still in flight.
-  static OrbTask done[MAX_TASKS];
+  static OrbTask *done = psTasks();
   uint8_t doneN = 0;
   for (uint8_t i = 0; i < serverDoneN; i++) done[doneN++] = serverDone[i];
   for (uint8_t i = 0; i < doneCount && doneN < MAX_TASKS; i++) {
@@ -585,23 +642,51 @@ static bool fetchToday() {
   board.count = n;
   board.openTotal = today["total"] | openN;
   board.doneKnown = strcmp(serverDoneDay, day) == 0;
-  board.reviewCount = reviewOk ? review["tasks"].as<JsonArray>().size() : board.reviewCount;
-  if (reviewOk) {
-    // Keep accepts still in flight marked, so the slot stays filled.
-    char accepted[MAX_REVIEW][16];
-    uint8_t acceptedN = 0;
-    for (uint8_t i = 0; i < board.reviewN; i++)
-      if (board.review[i].t.done && acceptedN < MAX_REVIEW) strlcpy(accepted[acceptedN++], board.review[i].t.id, 16);
+  if (waitOk) {
+    // Keep what was handled here and is still in flight, so it stays filled.
+    static ReviewItem *was = (ReviewItem *)heap_caps_calloc(MAX_REVIEW, sizeof(ReviewItem), MALLOC_CAP_SPIRAM);
+    static WaitKey *keys = (WaitKey *)heap_caps_calloc(MAX_KEYS, sizeof(WaitKey), MALLOC_CAP_SPIRAM);
+    const uint8_t wasN = board.reviewN;
+    memcpy(was, board.review, sizeof(ReviewItem) * wasN);
+    uint8_t keyN = 0;
     board.reviewN = 0;
-    for (JsonObject r : review["tasks"].as<JsonArray>()) {
-      if (board.reviewN >= MAX_REVIEW) break;
+    board.reviewCount = 0;
+    board.questionCount = 0;
+    auto take = [&](JsonObject o, bool question) {
+      const char *id = o["id"] | "";
+      // A task that waits for both is one row: the question wins.
+      if (!question)
+        for (uint8_t k = 0; k < keyN; k++) if (keys[k].question && strcmp(keys[k].id, id) == 0) return;
+      if (question) board.questionCount++;
+      else board.reviewCount++;
+      if (keyN < MAX_KEYS) {
+        WaitKey &w = keys[keyN++];
+        strlcpy(w.id, id, sizeof(w.id));
+        w.question = question;
+        if (question) snprintf(w.key, sizeof(w.key), "q%s:%u", id, o["turnSeq"] | 0);
+        else snprintf(w.key, sizeof(w.key), "r%s:%s", id, o["reviewAt"] | "");
+      }
+      if (board.reviewN >= MAX_REVIEW) return;
       ReviewItem &ri = board.review[board.reviewN++];
-      fillTask(ri.t, r);
+      memset(&ri, 0, sizeof(ri));
+      fillTask(ri.t, o);
       ri.t.review = true;
-      strlcpy(ri.note, r["reviewNote"] | "", sizeof(ri.note));
-      for (uint8_t k = 0; k < acceptedN; k++) if (strcmp(accepted[k], ri.t.id) == 0) ri.t.done = true;
-    }
-    noteReviews(review["tasks"].as<JsonArray>());
+      ri.question = question;
+      strlcpy(ri.note, (question ? o["question"] : o["reviewNote"]) | "", sizeof(ri.note));
+      strlcpy(ri.key, o["reviewAt"] | "", sizeof(ri.key));
+      ri.turnSeq = o["turnSeq"] | 0;
+      if (question)
+        for (JsonVariant v : o["options"].as<JsonArray>()) {
+          if (ri.optionN >= MAX_OPTIONS) { ri.moreOptions = true; break; }
+          strlcpy(ri.options[ri.optionN++], v | "", sizeof(ri.options[0]));
+        }
+      for (uint8_t k = 0; k < wasN; k++)
+        if (strcmp(was[k].t.id, id) == 0 && was[k].question == question && was[k].turnSeq == ri.turnSeq &&
+            strcmp(was[k].key, ri.key) == 0) setHandled(ri, was[k].handled);
+    };
+    for (JsonObject o : questions["tasks"].as<JsonArray>()) take(o, true);
+    for (JsonObject o : review["tasks"].as<JsonArray>()) take(o, false);
+    noteWaiting(keys, keyN);
   }
   const char *accent = today["accent"]["dark"] | "";
   // Colorful is several colors, not blue. Its key color is the brand's, as on
@@ -618,42 +703,54 @@ static bool fetchToday() {
   lockedBump();
   xSemaphoreGive(lock);
   if (!completedOk) refreshSoon = true;
-  Serial.printf("today %s: %u open, %u done (%u from server), %u in review, accent %s\n", day,
-                openN, doneN, serverDoneN, board.reviewCount, accent[0] ? accent : "none");
+  Serial.printf("today %s: %u open, %u done (%u from server), %u in review, %u questions, accent %s\n", day,
+                openN, doneN, serverDoneN, board.reviewCount, board.questionCount, accent[0] ? accent : "none");
   return true;
 }
 
-// Sends one waiting complete verb. A refusal puts the task back.
+// Sends one waiting verb. A refusal puts the task back.
 static void sendPending() {
-  char id[16];
+  PendingVerb p;
   xSemaphoreTake(lock, portMAX_DELAY);
   if (!pendingCount) { xSemaphoreGive(lock); return; }
-  strlcpy(id, pending[0], sizeof(id));
+  p = pending[0];
   xSemaphoreGive(lock);
 
-  const int code = authed("POST", String("/v1/tasks/") + id + "/complete", "", nullptr);
+  static const char *const PATHS[] = {"/complete", "/accept", "/send_back", "/answer"};
+  JsonDocument req;
+  req.to<JsonObject>();
+  String body;
+  if ((p.verb == V_ACCEPT || p.verb == V_SEND_BACK) && p.key[0]) req["reviewAt"] = (const char *)p.key;
+  if (p.verb == V_ANSWER) { req["option"] = p.option; req["inReplyTo"] = p.turnSeq; }
+  if (p.verb != V_COMPLETE) serializeJson(req, body);
+  const int code = authed("POST", String("/v1/tasks/") + p.id + PATHS[p.verb], body, nullptr);
   const bool ok = code >= 200 && code < 300;
   if (!ok && code < 0) { vTaskDelay(pdMS_TO_TICKS(2000)); return; }   // no answer: keep it queued
 
   xSemaphoreTake(lock, portMAX_DELAY);
-  memmove(pending[0], pending[1], sizeof(pending[0]) * (pendingCount - 1));
+  memmove(&pending[0], &pending[1], sizeof(pending[0]) * (pendingCount - 1));
   pendingCount--;
   if (!ok) {
-    for (uint8_t i = 0; i < doneCount; i++) {
-      if (strcmp(doneList[i].id, id) != 0) continue;
-      memmove(&doneList[i], &doneList[i + 1], sizeof(OrbTask) * (doneCount - i - 1));
-      doneCount--;
-      break;
+    if (p.verb == V_COMPLETE || p.verb == V_ACCEPT) {
+      for (uint8_t i = 0; i < doneCount; i++) {
+        if (strcmp(doneList[i].id, p.id) != 0) continue;
+        memmove(&doneList[i], &doneList[i + 1], sizeof(OrbTask) * (doneCount - i - 1));
+        doneCount--;
+        break;
+      }
+      for (uint8_t i = 0; i < board.count; i++)
+        if (strcmp(board.tasks[i].id, p.id) == 0) board.tasks[i].done = false;
     }
-    for (uint8_t i = 0; i < board.count; i++)
-      if (strcmp(board.tasks[i].id, id) == 0) board.tasks[i].done = false;
     for (uint8_t i = 0; i < board.reviewN; i++)
-      if (strcmp(board.review[i].t.id, id) == 0) board.review[i].t.done = false;
+      if (strcmp(board.review[i].t.id, p.id) == 0) setHandled(board.review[i], HANDLED_NO);
     lockedBump();
   }
   xSemaphoreGive(lock);
-  Serial.printf("complete %s: %d\n", id, code);
-  if (!ok) setError(code == 401 ? "Signed out of Septena" : "Could not complete. Try again.");
+  Serial.printf("%s %s: %d\n", PATHS[p.verb] + 1, p.id, code);
+  if (!ok)
+    setError(code == 401   ? "Signed out of Septena"
+             : code == 422 && p.verb != V_COMPLETE ? "Already handled elsewhere"
+                           : "Could not save. Try again.");
   refreshAsked = true;
 }
 
@@ -1009,6 +1106,7 @@ static void netTask(void *) {
 
 void netBegin() {
   lock = xSemaphoreCreateMutex();
+  doneList = psTasks();
   prefs.begin("septena", true);
   refreshToken = prefs.getString("refresh", "");
   prefs.end();

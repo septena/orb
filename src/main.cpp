@@ -4,10 +4,11 @@
 // Inbox is the band at the top of Today, not a place of its own.)
 //
 //   Today   the ring of today's tasks. Touch the ring to open the task under
-//           the finger (slide to move); hold the middle to complete it.
+//           the finger (slide to move); hold the middle to complete it; tap
+//           the middle to pin it as the one to do now.
 //   Week    seven boxes from tomorrow. Touch the ring to pick a day.
-//   Review  what agents handed back. Touch the ring to pick one; hold the
-//           middle to accept it.
+//   Review  what agents ask and hand back. Touch the ring to pick one; tap a
+//           row to choose, hold the middle to confirm.
 //
 // Buttons:
 //   BOOT press   the next screen.
@@ -23,6 +24,7 @@
 //
 // The Arduino loop draws; septena.cpp does the network on its own task.
 #include <Arduino.h>
+#include <Preferences.h>
 #include <time.h>
 
 #include "board_display.h"
@@ -87,13 +89,18 @@ static int16_t &selection() {
 static const OrbTask *holdTarget() {
   if (faceCard(ui)) {
     for (uint8_t i = 0; i < snap.reviewN; i++)
-      if (strcmp(snap.review[i].t.id, ui.cardId) == 0) return &snap.review[i].t;
+      if (strcmp(snap.review[i].t.id, ui.cardId) == 0)
+        return snap.review[i].question ? nullptr : &snap.review[i].t;   // a question is tapped, then answered
     return nullptr;
   }
   switch (ui.view) {
     case VIEW_REVIEW:
-      return ui.reviewSel >= 0 && ui.reviewSel < snap.reviewN ? &snap.review[ui.reviewSel].t : nullptr;
+      if (ui.reviewSel < 0 || ui.reviewSel >= snap.reviewN) return nullptr;
+      // A question takes no hold until a row is picked.
+      if (snap.review[ui.reviewSel].question && ui.pick < 0) return nullptr;
+      return &snap.review[ui.reviewSel].t;
     case VIEW_TODAY:
+      if (ui.sel < 0 && facePinned(snap, ui) >= 0) return &snap.tasks[facePinned(snap, ui)];
       return ui.sel >= 0 && ui.sel < snap.count ? &snap.tasks[ui.sel] : nullptr;
     default:
       return nullptr;
@@ -133,9 +140,19 @@ static void endCard() {
 static void holdDone(uint32_t ms) {
   const OrbTask *t = holdTarget();
   if (!t || t->done) return;
-  strlcpy(localDone[localDoneAt++ % 8], t->id, 16);
-  Serial.printf("hold: complete %s\n", t->title);
-  netComplete(t->id);
+  const ReviewItem *r = ui.view == VIEW_REVIEW && !faceCard(ui) ? &snap.review[ui.reviewSel] : nullptr;
+  if (r && r->question) {
+    Serial.printf("hold: answer %d %s\n", ui.pick, t->title);
+    netAnswer(t->id, ui.pick);
+  } else if (r && ui.pick == 1) {
+    Serial.printf("hold: send back %s\n", t->title);
+    netSendBack(t->id);
+  } else {
+    strlcpy(localDone[localDoneAt++ % 8], t->id, 16);
+    Serial.printf("hold: complete %s\n", t->title);
+    netComplete(t->id);
+  }
+  ui.pick = -1;
   ui.hold = 0;
   if (faceCard(ui)) ui.cardDoneAt = ms ? ms : 1;
   else if (ui.view == VIEW_TODAY) ui.completedAt = ms;
@@ -151,9 +168,22 @@ static void goToday() {
 
 static void select(int16_t i) {
   if (i < 0 || i >= ringCount()) return;
+  if (selection() != i) ui.pick = -1;
   selection() = i;
   ui.hold = 0;
   holdArmed = false;
+}
+
+// The pin is this orb's own and survives a restart.
+static void setPin(const char *id) {
+  if (strcmp(ui.pinId, id) == 0) return;
+  strlcpy(ui.pinId, id, sizeof(ui.pinId));
+  Preferences p;
+  p.begin("orb", false);
+  if (id[0]) p.putString("pin", id);
+  else p.remove("pin");
+  p.end();
+  Serial.printf("pin: %s\n", id[0] ? id : "none");
 }
 
 static int16_t firstOpen() {
@@ -207,6 +237,8 @@ static void takeSnapshot() {
     ui.ghostAt = now;
     Serial.printf("done elsewhere: %s%s\n", ui.ghostTitle, ghosts > 1 ? " and more" : "");
   }
+  // The pin ends when its task is done or leaves Today.
+  if (ui.pinId[0] && snap.fetchedMs && facePinned(snap, ui) < 0) setPin("");
   // Arrivals wait here until the ring is idle (showArrivals).
   static uint32_t reviewSeen = 0, addedSeen = 0;
   if (snap.reviewNew.seq != reviewSeen) {
@@ -238,6 +270,20 @@ static void takeSnapshot() {
   if (review[0])
     for (uint8_t i = 0; i < snap.reviewN; i++) if (strcmp(snap.review[i].t.id, review) == 0) ui.reviewSel = i;
   if (ui.reviewSel >= snap.reviewN) ui.reviewSel = 0;
+  // A pick belongs to the request it was made on. Another request in its
+  // place, or the same task asking again, starts without one.
+  static char pickKey[64] = "";
+  char key[64] = "";
+  if (snap.reviewN) {
+    const ReviewItem &r = snap.review[ui.reviewSel];
+    snprintf(key, sizeof(key), "%s:%s:%u:%d", r.t.id, r.key, r.turnSeq, r.question);
+  }
+  if (strcmp(key, pickKey) != 0) {
+    strlcpy(pickKey, key, sizeof(pickKey));
+    if (ui.hold > 0 || ui.pick >= 0) Serial.println("review changed: pick dropped");
+    ui.pick = -1;
+    if (ui.view == VIEW_REVIEW) { ui.hold = 0; holdArmed = false; }
+  }
 }
 
 // Shows what arrived, one thing at a time, only on an idle Today ring and
@@ -282,6 +328,7 @@ static void openCard() {
   if (i < 0) return;
   ui.view = VIEW_REVIEW;
   ui.reviewSel = i;
+  ui.pick = -1;
   holdArmed = false;
 }
 
@@ -315,6 +362,7 @@ static bool handleButtons(const InputFrame &in, uint32_t ms) {
       openCard();
     } else if (!bootUsed && held < 600 && ready) {
       ui.view = (View)((ui.view + 1) % VIEW_COUNT);
+      ui.pick = -1;
       if (ui.view == VIEW_TODAY) ui.sel = -1;
       Serial.printf("view: %u\n", ui.view);
       if (ui.view != VIEW_TODAY) netRefreshNow();
@@ -372,6 +420,12 @@ static void handleInput(const InputFrame &in, uint32_t ms) {
     return;
   }
 
+  // A press on a row picks it at once, so a hold there confirms that row and
+  // never another one.
+  if (in.touchBegan && ui.view == VIEW_REVIEW && n && !snap.review[ui.reviewSel].t.done) {
+    const int8_t row = faceChoiceAt(snap.review[ui.reviewSel], in.x, in.y);
+    if (row >= 0) ui.pick = row;
+  }
   const OrbTask *target = holdTarget();
   if (in.touchBegan) holdArmed = faceInCenter(in.x, in.y) && target && !target->done;
   if (holdArmed && in.touchDown) {
@@ -390,8 +444,17 @@ static void handleInput(const InputFrame &in, uint32_t ms) {
       if (in.tap && faceInCenter(in.x, in.y) && !ui.cardDoneAt) openCard();
     } else if ((in.swipeLeft || in.swipeRight) && n && (ui.view != VIEW_TODAY || ui.sel >= 0)) {
       select((int16_t)((sel + (in.swipeLeft ? 1 : n - 1)) % n));
-    } else if (in.tap && faceInCenter(in.x, in.y) && ui.view == VIEW_TODAY && ui.sel < 0) {
-      select(firstOpen());
+    } else if (in.tap && faceInCenter(in.x, in.y) && ui.view == VIEW_TODAY) {
+      if (ui.sel < 0) {
+        const int16_t pinned = facePinned(snap, ui);
+        select(pinned >= 0 ? pinned : firstOpen());
+      } else if (!snap.tasks[ui.sel].done) {
+        // A tap on the open task pins it as the one to do now, or unpins it.
+        const char *id = snap.tasks[ui.sel].id;
+        const bool on = strcmp(ui.pinId, id) != 0;
+        setPin(on ? id : "");
+        if (on) goToday();
+      }
     }
   }
 }
@@ -406,6 +469,12 @@ void setup() {
   gfx->clear(0);
   gfx->flush();
   faceBegin();
+  {
+    Preferences p;
+    p.begin("orb", true);
+    strlcpy(ui.pinId, p.getString("pin", "").c_str(), sizeof(ui.pinId));
+    p.end();
+  }
   netBegin();
 }
 

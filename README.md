@@ -27,13 +27,15 @@ Colorful, the default, it is Persimmon, the brand color.
 
 The middle shows the time, how many tasks are left, and one line of what is
 overdue or due today, else stuck, else
-the next deadline this week. Over the time: how many hand-offs wait in Review.
+the next deadline this week. Over the time: how many hand-offs and questions
+wait for you.
 
 What happens elsewhere shows on an idle ring, one thing at a time:
 
 | What | Shows |
 | --- | --- |
 | an agent hands work over | a circle opens across the ring; a card with the title and note for 8 s. Hold to accept, tap to open Review |
+| an agent asks a question | the same circle and a card with the question; tap to see the answers |
 | a task is added by you or an agent | its slot opens; "Added" or "Added by Claude" and the title for 2.5 s |
 | a task is done | its slot fills; "Just done" and the title for 2.5 s |
 
@@ -49,11 +51,19 @@ grey outlines.
 | --- | --- | --- |
 | Today | the ring of today's tasks | complete the open task |
 | Week ahead | seven boxes from tomorrow, filled by how full each day is; red dot on a deadline | |
-| Review | what agents handed back, with the agent's note | accept it |
+| Review | what agents ask and hand back | confirm the chosen row |
 
 When the last open task on Today is done, here or on the phone, the orb
 plays the app's day-cleared flourish: a comet in your accent that orbits the
 ring once. At most once a day.
+
+A pinned task takes the middle of the Today ring, with the count under it. A
+hold there completes it. The pin stays on this orb, survives a restart, and
+ends when the task is done or leaves Today.
+
+In Review, a hand-off has Accept and Send back, and a question has its answers
+(the first four; the rest are on your phone). Send back from the orb carries no
+words.
 
 ## Controls
 
@@ -61,9 +71,11 @@ ring once. At most once a day.
 | --- | --- |
 | touch the ring | pick the item under your finger; slide along the ring to move |
 | swipe across the middle | next / previous item |
-| tap the middle of the Today ring | open the first open task |
+| tap the middle of the Today ring | open the pinned task, else the first open one |
+| tap the middle of an open task | pin it as the one to do now, or unpin it |
+| touch a row in Review | choose it (a review starts on Accept) |
 | BOOT | next screen |
-| hold BOOT | same as holding the middle; on a screen with nothing to act on, 5 s opens Wi-Fi setup |
+| hold BOOT | same as holding the middle; on a screen with nothing to act on, 5 s opens Wi-Fi setup (unpin first) |
 | PWR | back to the Today ring; on the Today ring, refresh |
 
 What it is for: [docs/PRODUCT.md](docs/PRODUCT.md). What comes next:
@@ -99,8 +111,8 @@ Wi-Fi networks can be built in through `src/secrets.h` (copy
 ## Data
 
 The orb talks to `api.septena.app` over TLS, the thin-client API the Apple
-Watch uses: `GET /v1/tasks` with the views `today`, `review`, `completed`
-and `added` every 30 seconds,
-`upcoming` every 2 minutes, and `POST /v1/tasks/<id>/complete`. It keeps titles, area names, dates and the
+Watch uses: `GET /v1/tasks` with the views `today`, `review`, `questions`,
+`completed` and `added` every 30 seconds, `upcoming` every 2 minutes, and
+`POST /v1/tasks/<id>/` with `complete`, `accept`, `send_back` and `answer`. It keeps titles, area names, dates and the
 agent's review note. A WebSocket (`/v1/tasks/live`) says when something
 changed, and the orb then polls every 2 minutes instead. Task notes are dropped as the response is parsed.

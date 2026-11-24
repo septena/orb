@@ -230,10 +230,11 @@ struct SegStyle {
   uint16_t mark;        // mark color, 0 = none
   uint16_t due;         // deadline line color, 0 = none
   float dueLen;         // its share of the slot's width
+  bool pin;             // the task to do now: the selection mark, nothing dimmed
 };
 
 static SegStyle styleOf(const Snapshot &s, const OrbTask &t) {
-  SegStyle st = {segColor(s, t), segHollow(t), 0, t.review && !t.done, true, 0, 0, 0};
+  SegStyle st = {segColor(s, t), segHollow(t), 0, t.review && !t.done, true, 0, 0, 0, false};
   if (t.starred && !t.done) st.mark = STARRED;
   // The line grows as the deadline nears: grey and short this week, red and
   // longer today, the whole slot once it is overdue.
@@ -328,9 +329,8 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
       const uint8_t a = aR < aA ? aR : aA;
       if (a) fb[p.idx] = blend565(fb[p.idx], c, a);
     } else if (r >= SEL_IN - 1 && r <= SEL_OUT + 1) {
-      if (sel < 0) continue;
       const int8_t seg = segAt[p.ang * BUCKETS >> 16];
-      if (seg != sel) continue;
+      if (seg < 0 || seg >= n || (sel >= 0 ? seg != sel : !st[seg].pin)) continue;
       const uint8_t a = edgeAlpha(r, SEL_IN, SEL_OUT);
       if (a) fb[p.idx] = blend565(fb[p.idx], INK, a);
     } else if (progress >= 0 && r >= PROG_IN - 1 && r <= PROG_OUT + 1) {
@@ -370,6 +370,7 @@ static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, flo
       st[i].hollow = true;      // the box fills from the inner edge out
       st[i].fill = f;
     }
+    st[i].pin = ui.pinId[0] && !t.done && strcmp(t.id, ui.pinId) == 0;
     slotW[i] = growing && among(ui.growIds, ui.growN, t.id) ? g : 1;
   }
   slotsMoving = growing;
@@ -490,11 +491,84 @@ static void drawMoment(const Snapshot &s, const char *label, const char *title, 
   }
 }
 
-// How many hand-offs wait, anywhere, less the ones just accepted here.
-static uint8_t reviewsWaiting(const Snapshot &s) {
-  uint8_t n = s.reviewCount;
-  for (uint8_t i = 0; i < s.reviewN; i++) if (s.review[i].t.done && n) n--;
-  return n;
+// How many of each kind wait, anywhere, less the ones just handled here.
+static void waitingCounts(const Snapshot &s, uint8_t *reviews, uint8_t *questions) {
+  *reviews = s.reviewCount;
+  *questions = s.questionCount;
+  for (uint8_t i = 0; i < s.reviewN; i++) {
+    if (!s.review[i].t.done) continue;
+    uint8_t &n = s.review[i].question ? *questions : *reviews;
+    if (n) n--;
+  }
+}
+
+// The app's agent prompt (septena docs/AGENT_PROMPT_SPEC.md): a kicker, the
+// question, then the choices as a vertical list. Accept comes first, Send back
+// second. A tap picks a row; a hold confirms it.
+static const int16_t ROW_H = 34, ROW_GAP = 6;
+
+uint8_t faceChoiceCount(const ReviewItem &r) { return r.question ? r.optionN : 2; }
+
+static int16_t rowsTop(const ReviewItem &r) {
+  return r.question ? CY + 96 - (int16_t)faceChoiceCount(r) * (ROW_H + ROW_GAP) + ROW_GAP : CY + 28;
+}
+
+static void rowBox(const ReviewItem &r, uint8_t i, int16_t *x, int16_t *y, int16_t *w) {
+  *y = rowsTop(r) + i * (ROW_H + ROW_GAP);
+  const float inner = RING_IN - 16;
+  const float far = fmaxf(fabsf(*y - CY), fabsf(*y + ROW_H - CY));
+  const float half = far < inner ? sqrtf(inner * inner - far * far) : 60;
+  *w = (int16_t)fminf(2 * half, 250);
+  *x = CX - *w / 2;
+}
+
+int8_t faceChoiceAt(const ReviewItem &r, int16_t tx, int16_t ty) {
+  for (uint8_t i = 0; i < faceChoiceCount(r); i++) {
+    int16_t x, y, w;
+    rowBox(r, i, &x, &y, &w);
+    if (tx >= x - 8 && tx < x + w + 8 && ty >= y - ROW_GAP / 2 && ty < y + ROW_H + ROW_GAP / 2) return i;
+  }
+  return -1;
+}
+
+int16_t facePinned(const Snapshot &s, const UiState &ui) {
+  if (!ui.pinId[0]) return -1;
+  for (uint8_t i = 0; i < s.count; i++)
+    if (!s.tasks[i].done && strcmp(s.tasks[i].id, ui.pinId) == 0) return i;
+  return -1;
+}
+
+// A pill, filled to a share of its width (the hold), over a faint body.
+static void drawPill(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t body, uint8_t bodyA,
+                     uint16_t fill, float share) {
+  uint16_t *fb = gfx->fb();
+  const float rad = h / 2.0f;
+  for (int16_t py = y; py < y + h; py++)
+    for (int16_t pxl = x; pxl < x + w; pxl++) {
+      const float cxp = fminf(fmaxf(pxl + 0.5f, x + rad), x + w - rad);
+      const float a = fminf(1, rad + 0.5f - hypotf(pxl + 0.5f - cxp, py + 0.5f - (y + rad)));
+      if (a <= 0) continue;
+      uint16_t &dst = fb[(uint32_t)py * SCR_W + pxl];
+      const bool on = share > 0 && pxl - x < w * share;
+      dst = blend565(dst, on ? fill : body, (uint8_t)(a * (on ? 255 : bodyA)));
+    }
+}
+
+static void drawChoices(const Snapshot &s, const ReviewItem &r, int8_t pick, float hold) {
+  static const char *const REVIEW_ROWS[] = {"Accept", "Send back"};
+  for (uint8_t i = 0; i < faceChoiceCount(r); i++) {
+    int16_t x, y, w;
+    rowBox(r, i, &x, &y, &w);
+    const bool on = i == pick;
+    drawPill(x, y, w, ROW_H, on ? s.accent : INK, on ? 90 : 34, s.accent, on ? hold : 0);
+    const char *text = r.question ? r.options[i] : REVIEW_ROWS[i];
+    const char *next;
+    const uint16_t len = txtFitLine(inter_body, text, w - 28, &next);
+    char line[72];
+    strlcpy(line, text, len + 1u < sizeof(line) ? len + 1u : sizeof(line));
+    if (*next) strlcat(line, "\xE2\x80\xA6", sizeof(line));
+    txtCenter(inter_body, line, CX, y + 23, INK);
+  }
 }
 
 static const ReviewItem *cardItem(const Snapshot &s, const UiState &ui) {
@@ -512,8 +586,14 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (const ReviewItem *r = cardItem(s, ui)) {
     drawTodayRing(s, ui, -1, !r->t.done && ui.hold > 0 ? ui.hold : -1, ms);
     drawRipple(ui, ms);
-    drawItem(s, "REVIEW REQUESTED", r->t, r->note[0] ? r->note : "Ready for review", "Hold to accept",
-             "Accepted", ui.hold);
+    if (r->question) {
+      OrbTask asked = r->t;       // the question is the title, the task its note
+      strlcpy(asked.title, r->note, sizeof(asked.title));
+      drawItem(s, "YOUR AGENT ASKS", asked, r->t.title, "Tap to answer", "Answered", 0);
+    } else {
+      drawItem(s, "REVIEW REQUESTED", r->t, r->note[0] ? r->note : "Ready for review", "Hold to accept",
+               "Accepted", ui.hold);
+    }
     if (ui.cardN > 1 && !r->t.done) {
       char more[24];
       snprintf(more, sizeof(more), "and %u more", ui.cardN - 1);
@@ -521,7 +601,8 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
     }
     return;
   }
-  drawTodayRing(s, ui, -1, -1, ms);
+  const int16_t pinned = facePinned(s, ui);
+  drawTodayRing(s, ui, -1, pinned >= 0 && ui.hold > 0 ? ui.hold : -1, ms);
   if (faceGhosting(ui, ms)) {
     drawMoment(s, "JUST DONE", ui.ghostTitle, ui.ghostN);
     drawGhostPulse(s, ui, ms);
@@ -538,9 +619,13 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
     return;
   }
   // What waits for the user has its own line, whatever else is due.
-  if (const uint8_t wait = s.fetchedMs ? reviewsWaiting(s) : 0) {
-    char need[24];
-    snprintf(need, sizeof(need), "%u to review", wait);
+  uint8_t reviews, questions;
+  waitingCounts(s, &reviews, &questions);
+  if (reviews || questions) {
+    char need[28];
+    if (!questions) snprintf(need, sizeof(need), "%u to review", reviews);
+    else if (!reviews) snprintf(need, sizeof(need), "%u question%s", questions, questions == 1 ? "" : "s");
+    else snprintf(need, sizeof(need), "%u need you", reviews + questions);
     txtCenter(inter_body, need, CX, CY - 132, INK);
   }
   char clock[8];
@@ -568,15 +653,24 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
     drawStatusLine(s, ui, ms);
     return;
   }
-  char num[8];
-  snprintf(num, sizeof(num), "%u", open);
-  txtCenter(inter_big, num, CX, CY + 26, INK);
   char sub[40];
-  // Without the done list the total would be wrong, so it waits.
-  if (s.doneKnown) snprintf(sub, sizeof(sub), "of %u", s.count);
-  else strlcpy(sub, "left", sizeof(sub));
-  txtCenter(inter_title, sub, CX, CY + 64, MUTED);
-  txtCenter(inter_title, "today", CX, CY + 96, MUTED);
+  if (pinned >= 0) {
+    // One task now: it takes the middle, the count steps back.
+    txtCenter(inter_small, ui.hold > 0 ? "KEEP HOLDING" : "NOW", CX, CY - 56, s.accent, 2);
+    txtWrappedFn(inter_title, s.tasks[pinned].title, innerChord, CY - 12, 36, INK, 3);
+    if (s.doneKnown) snprintf(sub, sizeof(sub), "%u of %u today", open, s.count);
+    else snprintf(sub, sizeof(sub), "%u left today", open);
+    txtCenter(inter_body, sub, CX, CY + 102, MUTED);
+  } else {
+    char num[8];
+    snprintf(num, sizeof(num), "%u", open);
+    txtCenter(inter_big, num, CX, CY + 26, INK);
+    // Without the done list the total would be wrong, so it waits.
+    if (s.doneKnown) snprintf(sub, sizeof(sub), "of %u", s.count);
+    else strlcpy(sub, "left", sizeof(sub));
+    txtCenter(inter_title, sub, CX, CY + 64, MUTED);
+    txtCenter(inter_title, "today", CX, CY + 96, MUTED);
+  }
   // One line of what needs attention, most urgent first.
   char note[48] = "";
   uint16_t col = MUTED;
@@ -654,7 +748,8 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
   const char *hint = t.done        ? ""
                    : ui.hold > 0   ? "Keep holding"
                    : t.review      ? "Hold to accept"
-                   : "Hold to complete";
+                   : strcmp(t.id, ui.pinId) == 0 ? "Hold to complete, tap to unpin"
+                                   : "Hold to complete, tap to pin";
   if (hint[0]) txtCenter(inter_small, hint, CX, CY + 110, ui.hold > 0 ? s.accent : FAINT, 1);
 }
 
@@ -687,7 +782,7 @@ static void drawWeek(const Snapshot &s, const UiState &ui, uint32_t ms) {
   for (uint8_t k = 0; k < 7; k++) {
     const WeekDay &w = s.week[k];
     st[k] = {s.accent, true, w.count ? 0.15f + 0.85f * w.count / most : 0, false, false,
-             (uint16_t)(w.due ? OVERDUE : 0), 0, 0};
+             (uint16_t)(w.due ? OVERDUE : 0), 0, 0, false};
   }
   const int16_t sel = ui.weekSel >= 0 && ui.weekSel < 7 ? ui.weekSel : 0;
   drawRing(st, 7, sel, -1, s.accent, ms);
@@ -719,7 +814,7 @@ static void drawWeek(const Snapshot &s, const UiState &ui, uint32_t ms) {
   }
 }
 
-// One item of a list screen (Review, Inbox): label, title, an optional note,
+// One item in the middle: label, title, an optional note,
 // and what a hold does.
 static void drawItem(const Snapshot &s, const char *label, const OrbTask &t, const char *note,
                      const char *holdHint, const char *doneHint, float hold) {
@@ -750,14 +845,44 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
   SegStyle st[MAX_REVIEW];
   for (uint8_t i = 0; i < s.reviewN; i++) {
     const OrbTask &t = s.review[i].t;
-    st[i] = {t.done ? s.accent : INK, false, 0, !t.done, false, 0, 0, 0};
+    st[i] = {t.done ? s.accent : INK, false, 0, !t.done, false, 0, 0, 0, false};
   }
   const int16_t sel = ui.reviewSel >= 0 && ui.reviewSel < s.reviewN ? ui.reviewSel : 0;
   const OrbTask &t = s.review[sel].t;
   drawRing(st, s.reviewN, sel, t.done ? -1 : ui.hold, s.accent, ms);
+  const ReviewItem &r = s.review[sel];
+  if (t.done) {
+    static const char *const DONE[] = {"", "Accepted", "Sent back", "Answered"};
+    drawItem(s, r.question ? "YOUR AGENT ASKED" : "REVIEW", t, "", "", DONE[r.handled], 0);
+    return;
+  }
   char label[48];
-  snprintf(label, sizeof(label), "REVIEW %u OF %u", sel + 1, s.reviewN);
-  drawItem(s, label, t, s.review[sel].note, "Hold to accept", "Accepted", ui.hold);
+  if (s.reviewN > 1) snprintf(label, sizeof(label), "%s %u OF %u", r.question ? "ASKS" : "REVIEW", sel + 1, s.reviewN);
+  else strlcpy(label, r.question ? "YOUR AGENT ASKS" : "REVIEW REQUESTED", sizeof(label));
+  txtCenter(inter_small, label, CX, CY - 122, MUTED, 2);
+  const int8_t pick = r.question ? ui.pick : ui.pick < 0 ? 0 : ui.pick;
+  if (r.question) {
+    // The question is what to read; the task names it, small.
+    const char *next;
+    int16_t xl;
+    const uint16_t len = txtFitLine(inter_small, t.title, innerChord(CY - 100, &xl) - 10, &next);
+    char line[112];
+    strlcpy(line, t.title, len + 1u < sizeof(line) ? len + 1u : sizeof(line));
+    if (*next) strlcat(line, "\xE2\x80\xA6", sizeof(line));
+    txtCenter(inter_small, line, CX, CY - 100, FAINT);
+    const int16_t room = (rowsTop(r) - 10 - (CY - 92)) / 24;
+    txtWrappedFn(inter_body, r.note[0] ? r.note : t.title, innerChord, CY - 72, 24, INK, room > 0 ? room : 1);
+  } else {
+    txtWrappedFn(inter_title, t.title, innerChord, CY - 84, 34, INK, 2);
+    txtWrappedFn(inter_small, r.note[0] ? r.note : "Ready for review", innerChord, CY - 22, 18, MUTED, 3);
+  }
+  drawChoices(s, r, pick, ui.hold);
+  const char *hint = ui.hold > 0 ? "Keep holding"
+                     : pick < 0  ? (r.moreOptions ? "More on your phone" : "Tap to choose")
+                     : r.question ? "Hold to answer"
+                     : pick == 0  ? "Hold to accept"
+                                  : "Hold to send back";
+  txtCenter(inter_small, hint, CX, CY + 128, ui.hold > 0 ? s.accent : FAINT, 1);
 }
 
 // Today cleared: the app's `.arc` flourish (CommitMotion.swift), orbiting the

@@ -14,6 +14,8 @@ struct UiState {
   int16_t sel = -1;            // Today: the open task, -1 = the ring
   int16_t weekSel = 0;         // Week: the day, 0 = tomorrow
   int16_t reviewSel = 0;       // Review: the item
+  int8_t pick = -1;            // Review: the chosen row, -1 = none (a review's default is Accept)
+  char pinId[16] = "";         // Today: the task pinned as the one to do now
   float hold = 0;              // 0..1 hold progress
   uint32_t completedAt = 0;    // millis() of the last completion, 0 = none
   uint32_t refreshAt = 0;      // millis() of a refresh asked by a button, 0 = none
@@ -52,6 +54,11 @@ bool faceInRing(int16_t x, int16_t y);
 bool faceInCenter(int16_t x, int16_t y);
 // The segment of an n-segment ring nearest the touch's angle, or -1.
 int16_t faceSegmentAt(uint8_t n, int16_t x, int16_t y);
+// The choice row of a waiting item under the touch, or -1.
+int8_t faceChoiceAt(const ReviewItem &r, int16_t x, int16_t y);
+uint8_t faceChoiceCount(const ReviewItem &r);
+// The pinned task's slot, or -1 when nothing is pinned or it is done.
+int16_t facePinned(const Snapshot &s, const UiState &ui);
 // How long the ghost check shows (the Mac list's KitMotion.settleDelay).
 static const uint32_t GHOST_MS = 2500;
 bool faceGhosting(const UiState &ui, uint32_t ms);

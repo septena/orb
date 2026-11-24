@@ -29,11 +29,21 @@ struct OrbTask {
   bool done;            // completed today (server, or this orb in flight)
 };
 
-// A task an agent handed back, with what it said.
+// Something an agent waits for: a hand-off to review, or an open question.
+// Questions come first, newest first within each kind.
 static const uint8_t MAX_REVIEW = 8;
+static const uint8_t MAX_OPTIONS = 4;
+enum Handled : uint8_t { HANDLED_NO = 0, HANDLED_ACCEPTED, HANDLED_SENT_BACK, HANDLED_ANSWERED };
 struct ReviewItem {
-  OrbTask t;           // t.done: accepted on this orb
-  char note[240];
+  OrbTask t;                    // t.done: handled on this orb
+  char note[240];               // what to check, or the question
+  char key[28];                 // reviewAt; names this hand-off
+  bool question;
+  uint16_t turnSeq;             // question only; names this question
+  uint8_t optionN;              // question only: how many are kept here
+  bool moreOptions;             // it has more than the orb can show
+  char options[MAX_OPTIONS][64];
+  Handled handled;
 };
 
 // Something that arrived since the last good read, for the face to show once.
@@ -42,6 +52,7 @@ struct ReviewArrival {
   uint32_t seq;
   uint8_t n;
   char id[16];         // the newest; it is in Snapshot.review
+  bool question;
 };
 struct AddedArrival {
   uint32_t seq;
@@ -65,7 +76,8 @@ struct Snapshot {
   uint8_t count = 0;          // open + done, in the day's fixed slot order
   bool doneKnown = false;     // today's completed list has been read at least once
   uint16_t openTotal = 0;     // open tasks on Today per the server
-  uint8_t reviewCount = 0;
+  uint8_t reviewCount = 0;         // hand-offs waiting, anywhere
+  uint8_t questionCount = 0;       // open questions, anywhere
   ReviewItem review[MAX_REVIEW];   // the Review list, newest first
   uint8_t reviewN = 0;
   ReviewArrival reviewNew = {};
@@ -96,3 +108,7 @@ void netToggleSetup();
 // Marks the task done at once and sends the verb. A failure puts it back.
 // On a task in Review this is the accept: the human completes it.
 void netComplete(const char *id);
+// Gives a hand-off back to the agent, without words.
+void netSendBack(const char *id);
+// Answers an open question with one of its options.
+void netAnswer(const char *id, uint8_t option);
