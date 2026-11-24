@@ -109,7 +109,12 @@ static uint32_t bootSince = 0;      // millis() when BOOT went down, 0 = up
 static bool bootUsed = false;       // this hold already did something
 
 static bool handleButtons(const InputFrame &in, uint32_t ms) {
-  if (in.aDown && !bootSince) { bootSince = ms ? ms : 1; bootUsed = false; }
+  if (in.aDown && !bootSince) {
+    bootSince = ms ? ms : 1;
+    bootUsed = false;
+    Serial.printf("btn: boot down (state %u, screen %u)\n", snap.state, ui.screen);
+  }
+  if (in.bPressed) Serial.printf("btn: pwr (state %u, screen %u)\n", snap.state, ui.screen);
   const uint32_t held = bootSince ? ms - bootSince : 0;
   const bool ready = snap.state == NET_READY || snap.state == NET_OFFLINE;
   const bool onTask = ready && ui.screen == SCREEN_TASK && ui.sel >= 0 && ui.sel < snap.count;
@@ -132,6 +137,7 @@ static bool handleButtons(const InputFrame &in, uint32_t ms) {
     return true;
   }
   if (bootSince) {   // released
+    Serial.printf("btn: boot up after %lu ms\n", (unsigned long)held);
     bootSince = 0;
     if (onTask) ui.hold = 0;
     if (!bootUsed && held < 800 && ready) {
@@ -146,7 +152,7 @@ static bool handleButtons(const InputFrame &in, uint32_t ms) {
   }
   if (in.bPressed) {
     if (onTask) goHome();
-    else netRefreshNow();
+    else { netRefreshNow(); ui.refreshAt = ms; }
     return true;
   }
   return false;
@@ -246,7 +252,7 @@ void loop() {
   static uint32_t lastFrame = 0, wakeUntil = 0;
   if (in.touchBegan || in.aDown || in.bPressed) wakeUntil = ms + 15000;
   // Fast while a finger is down or something breathes; slow at rest.
-  const bool busy = in.touchDown || in.aDown || ui.hold > 0 || ui.completedAt || snap.reviewCount;
+  const bool busy = in.touchDown || in.aDown || ui.hold > 0 || (ui.refreshAt && ms - ui.refreshAt < 1600) || ui.completedAt || snap.reviewCount;
   const uint32_t frameMs = busy ? 33 : 250;
   if (ms - lastFrame < frameMs) { delay(4); return; }
   lastFrame = ms;

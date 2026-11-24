@@ -13,6 +13,7 @@ struct UiState {
   int16_t sel = -1;            // index into the snapshot's tasks
   float hold = 0;              // 0..1 hold-to-complete progress
   uint32_t completedAt = 0;    // millis() of the last completion, 0 = none
+  uint32_t refreshAt = 0;      // millis() of a refresh asked by a button, 0 = none
 };
 
 void faceBegin();

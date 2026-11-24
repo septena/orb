@@ -32,7 +32,7 @@ static const uint16_t STARRED = rgb(0xFF, 0xD6, 0x0A);
 static const int16_t CX = SCR_W / 2, CY = SCR_H / 2;
 // Bands, in px from the center.
 static const float RING_IN = 185, RING_OUT = 215;     // the task ring
-static const float HOLLOW = 3.2f;                      // Inbox outline width
+static const float HOLLOW = 4.0f;                      // open-task outline width
 static const float SEL_IN = 221, SEL_OUT = 226;       // selection mark
 static const float MARK_R = (RING_IN + RING_OUT) / 2, MARK_DOT = 4.5f;  // marks sit on the segment
 static const float PROG_IN = 150, PROG_OUT = 156;     // hold-to-complete
@@ -136,16 +136,19 @@ static inline uint8_t edgeAlpha(float r, float in, float out) {
   return (uint8_t)(a * 255);
 }
 
-// Done tasks fill in the user's accent; open ones are the same hue, dim, so
-// the ring reads as a day filling up. Stuck stays amber; Review is white,
-// breathing, because it waits for the user.
+// An advent calendar: an open task is an empty outline, a done task is a
+// filled slot in the user's accent. The outline says what kind of open:
+// accent for a filed task, grey for the Inbox, amber when stuck 7+ days.
+// Review is a white fill, breathing, because it waits for the user.
 static uint16_t segColor(const Snapshot &s, const OrbTask &t) {
   if (t.done) return s.accent;
   if (t.review) return INK;
-  if (t.inbox) return blend565(BLACK, s.accent, 170);
-  if (t.days >= 7) return blend565(BLACK, STUCK, 190);
-  return blend565(BLACK, s.accent, 72);
+  if (t.inbox) return MUTED;
+  if (t.days >= 7) return STUCK;
+  return s.accent;
 }
+
+static bool segHollow(const OrbTask &t) { return !t.done && !t.review; }
 
 static Mark markOf(const Snapshot &s, const OrbTask &t) {
   if (t.done) return MARK_NONE;
@@ -219,7 +222,7 @@ static void drawRing(const Snapshot &s, const UiState &ui, bool showProgress, ui
       if (seg < 0 || seg >= s.count) continue;
       uint8_t a = edgeAlpha(r, RING_IN, RING_OUT);
       const OrbTask &t = s.tasks[seg];
-      if (t.inbox && !t.done && !t.review) {
+      if (segHollow(t)) {
         // Hollow: only the two edges.
         const uint8_t inner = edgeAlpha(r, RING_IN, RING_IN + HOLLOW);
         const uint8_t outer = edgeAlpha(r, RING_OUT - HOLLOW, RING_OUT);
@@ -294,10 +297,11 @@ static void clockText(char *out, size_t cap) {
   strftime(out, cap, "%H:%M", &t);
 }
 
-static void drawStatusLine(const Snapshot &s, uint32_t ms) {
+static void drawStatusLine(const Snapshot &s, const UiState &ui, uint32_t ms) {
   char line[72] = "";
   uint16_t col = FAINT;
   if (s.error[0] && ms - s.errorMs < 6000) { strlcpy(line, s.error, sizeof(line)); col = OVERDUE; }
+  else if (ui.refreshAt && ms - ui.refreshAt < 1500) { strlcpy(line, "Refreshing", sizeof(line)); col = MUTED; }
   else if (s.state == NET_OFFLINE) strlcpy(line, "Offline", sizeof(line));
   else if (s.fetching && !s.fetchedMs) strlcpy(line, "Loading Today", sizeof(line));
   if (line[0]) txtCenter(inter_small, line, CX, CY + 146, col, 1);
@@ -310,7 +314,7 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   txtCenter(inter_clock, clock, CX, CY - 78, INK);
   if (!s.fetchedMs) {
     txtCenter(inter_title, "Septena", CX, CY + 30, MUTED);
-    drawStatusLine(s, ms);
+    drawStatusLine(s, ui, ms);
     return;
   }
   uint8_t open = 0, stuck = 0, review = 0, overdue = 0, due = 0;
@@ -326,14 +330,14 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   }
   if (!s.count || !open) {
     txtCenter(inter_title, "Today is clear", CX, CY + 30, s.accent);
-    drawStatusLine(s, ms);
+    drawStatusLine(s, ui, ms);
     return;
   }
   char num[8];
   snprintf(num, sizeof(num), "%u", open);
   txtCenter(inter_big, num, CX, CY + 44, INK);
   char sub[40];
-  snprintf(sub, sizeof(sub), "of %u left today", s.count);
+  snprintf(sub, sizeof(sub), "of %u today", s.count);
   txtCenter(inter_title, sub, CX, CY + 86, MUTED);
   // One line of what needs attention, most urgent first.
   char note[48] = "";
@@ -344,7 +348,7 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   else if (review) { snprintf(note, sizeof(note), "%u to review", review); col = INK; }
   else if (stuck) { snprintf(note, sizeof(note), "%u stuck 7+ days", stuck); col = STUCK; }
   if (note[0]) txtCenter(inter_body, note, CX, CY + 120, col);
-  drawStatusLine(s, ms);
+  drawStatusLine(s, ui, ms);
 }
 
 static const char *MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",

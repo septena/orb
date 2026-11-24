@@ -315,9 +315,12 @@ static bool fetchToday() {
   JsonDocument completed(&psram);
   code = authed("GET", "/v1/tasks?view=completed&limit=" + String(MAX_TASKS), "", &completed, &cfilter);
   const bool completedOk = code == 200;
+  // A failed read keeps the last good list: an empty one would blank the
+  // filled slots until the next fetch (seen: a truncated response).
   static OrbTask serverDone[MAX_TASKS];
-  uint8_t serverDoneN = 0;
+  static uint8_t serverDoneN = 0;
   if (completedOk) {
+    serverDoneN = 0;
     for (JsonObject o : completed["tasks"].as<JsonArray>()) {
       const char *at = o["completedAt"] | "";
       if (strncmp(at, day, 10) != 0) break;
