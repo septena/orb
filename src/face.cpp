@@ -161,6 +161,39 @@ static uint16_t markColor(Mark m) {
   return m == MARK_OVERDUE ? OVERDUE : m == MARK_DUE ? DUE_TODAY : STARRED;
 }
 
+// A five-point star (outer radius r), point up, anti-aliased by 4x4
+// supersampling. Ray casting against its ten-corner outline.
+static void drawStar(float cx, float cy, float r, uint16_t col) {
+  float vx[10], vy[10];
+  for (uint8_t i = 0; i < 10; i++) {
+    const float a = (float)M_PI * i / 5;
+    const float rr = (i & 1) ? r * 0.42f : r;
+    vx[i] = cx + sinf(a) * rr;
+    vy[i] = cy - cosf(a) * rr;
+  }
+  uint16_t *fb = gfx->fb();
+  for (int16_t y = (int16_t)(cy - r - 1); y <= (int16_t)(cy + r + 1); y++) {
+    if (y < 0 || y >= SCR_H) continue;
+    for (int16_t x = (int16_t)(cx - r - 1); x <= (int16_t)(cx + r + 1); x++) {
+      if (x < 0 || x >= SCR_W) continue;
+      uint8_t hits = 0;
+      for (uint8_t sy = 0; sy < 4; sy++)
+        for (uint8_t sx = 0; sx < 4; sx++) {
+          const float px0 = x + (sx + 0.5f) / 4, py0 = y + (sy + 0.5f) / 4;
+          bool in = false;
+          for (uint8_t i = 0, j = 9; i < 10; j = i++)
+            if (((vy[i] > py0) != (vy[j] > py0)) &&
+                (px0 < (vx[j] - vx[i]) * (py0 - vy[i]) / (vy[j] - vy[i]) + vx[i]))
+              in = !in;
+          if (in) hits++;
+        }
+      if (!hits) continue;
+      uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
+      dst = blend565(dst, col, hits >= 16 ? 255 : (uint8_t)(hits * 16));
+    }
+  }
+}
+
 static void drawRing(const Snapshot &s, const UiState &ui, bool showProgress, uint32_t ms) {
   if (!px) return;
   buildSegments(s);
@@ -216,6 +249,8 @@ static void drawRing(const Snapshot &s, const UiState &ui, bool showProgress, ui
     if (dim && i != ui.sel) c = blend565(BLACK, c, 110);
     const float t = (a0[i] + a1[i]) / 2 * 2 * (float)M_PI;
     const float mx = CX + sinf(t) * MARK_R, my = CY - cosf(t) * MARK_R;
+    // A starred task gets a star, in its urgency color; others a dot.
+    if (s.tasks[i].starred) { drawStar(mx, my, 7.5f, c); continue; }
     for (int16_t y = (int16_t)(my - 5); y <= (int16_t)(my + 5); y++)
       for (int16_t x = (int16_t)(mx - 5); x <= (int16_t)(mx + 5); x++) {
         const float d = hypotf(x + 0.5f - mx, y + 0.5f - my);
@@ -315,13 +350,17 @@ static void shortDate(const char *ymd, char *out, size_t cap) {
 
 static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
   const OrbTask &t = s.tasks[ui.sel];
-  const bool canComplete = !t.done && !t.review;
-  drawRing(s, ui, canComplete, ms);
+  drawRing(s, ui, !t.done, ms);
 
   char label[64];
   upper(t.inbox ? "Inbox" : t.area, label, sizeof(label));
-  if (t.starred) strlcat(label, "  \xE2\x80\xA2  STARRED", sizeof(label));
-  txtCenter(inter_small, label, CX, CY - 92, t.starred ? STARRED : MUTED, 2);
+  txtCenter(inter_small, label, CX, CY - 92, MUTED, 2);
+  if (t.starred) drawStar(CX, CY - 122, 10, STARRED);
+
+  const char *note = "";
+  if (t.review)
+    for (uint8_t i = 0; i < s.noteCount; i++)
+      if (strcmp(s.notes[i].id, t.id) == 0) note = s.notes[i].text;
 
   // Title: up to three lines, centered in the circle's chord.
   int16_t lines = 0;
@@ -332,8 +371,11 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
     if (!txtFitLine(inter_title, p, w, &next)) break;
     p = next;
   }
-  const int16_t top = CY - 40 - (lines > 1 ? (lines - 1) * 18 : 0) + 18;
-  txtWrappedFn(inter_title, t.title, innerChord, top, 36, t.done ? MUTED : INK, 3);
+  if (note[0] && lines > 2) lines = 2;
+  const int16_t top = CY - 40 - (lines > 1 ? (lines - 1) * 18 : 0) + 18 - (note[0] ? 14 : 0);
+  txtWrappedFn(inter_title, t.title, innerChord, top, 36, t.done ? MUTED : INK, note[0] ? 2 : 3);
+  // In Review: what the agent said, small, under the title.
+  if (note[0]) txtWrappedFn(inter_small, note, innerChord, CY + 30, 18, MUTED, 3);
 
   char meta[40] = "";
   uint16_t mcol = MUTED;
@@ -348,11 +390,12 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
     snprintf(meta, sizeof(meta), "On Today %u day%s", t.days, t.days == 1 ? "" : "s");
     if (t.days >= 7) mcol = STUCK;
   } else if (t.deadline[0]) snprintf(meta, sizeof(meta), "Due %s", when);
-  if (meta[0]) txtCenter(inter_body, meta, CX, CY + 78, mcol);
+  if (meta[0] && !note[0]) txtCenter(inter_body, meta, CX, CY + 78, mcol);
 
-  const char *hint = t.review ? "Accept it in Septena"
-                   : t.done   ? ""
-                   : ui.hold > 0 ? "Keep holding" : "Hold to complete";
+  const char *hint = t.done        ? ""
+                   : ui.hold > 0   ? "Keep holding"
+                   : t.review      ? "Hold to accept"
+                   : "Hold to complete";
   if (hint[0]) txtCenter(inter_small, hint, CX, CY + 110, ui.hold > 0 ? s.accent : FAINT, 1);
 }
 

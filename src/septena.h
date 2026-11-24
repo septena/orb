@@ -29,12 +29,21 @@ struct OrbTask {
   bool done;            // completed today (server, or this orb in flight)
 };
 
+// What the agent said when it handed a task to Review.
+static const uint8_t MAX_NOTES = 8;
+struct ReviewNote {
+  char id[16];
+  char text[240];
+};
+
 struct Snapshot {
   NetState state = NET_CONNECTING;
   OrbTask tasks[MAX_TASKS];
   uint8_t count = 0;          // open + done, in the day's fixed slot order
   uint16_t openTotal = 0;     // open tasks on Today per the server
   uint8_t reviewCount = 0;
+  ReviewNote notes[MAX_NOTES];
+  uint8_t noteCount = 0;
   char today[11] = "";        // YYYY-MM-DD in the user's zone, from the server
   uint16_t accent = 0x0C3F;   // the user's accent (dark variant), RGB565; Colorful blue until known
   uint32_t fetchedMs = 0;     // millis() of the last good fetch, 0 = never
@@ -57,4 +66,5 @@ bool netSnapshot(Snapshot *out, uint32_t have);
 void netRefreshNow();
 void netToggleSetup();
 // Marks the task done at once and sends the verb. A failure puts it back.
+// On a task in Review this is the accept: the human completes it.
 void netComplete(const char *id);

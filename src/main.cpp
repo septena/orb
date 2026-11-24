@@ -122,7 +122,7 @@ static void handleInput(const InputFrame &in, uint32_t ms) {
 
   if (ui.screen == SCREEN_TASK && ui.sel >= 0) {
     const OrbTask &t = snap.tasks[ui.sel];
-    if (in.touchBegan) holdArmed = faceInCenter(in.x, in.y) && !t.done && !t.review;
+    if (in.touchBegan) holdArmed = faceInCenter(in.x, in.y) && !t.done;   // in Review: hold accepts
     if (holdArmed && in.touchDown) {
       ui.hold = (float)in.holdMs / HOLD_COMPLETE_MS;
       if (ui.hold >= 1) {

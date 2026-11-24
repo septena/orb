@@ -299,7 +299,9 @@ static bool fetchToday() {
   const char *day = today["today"] | "";
 
   JsonDocument rfilter;
-  rfilter["tasks"].add<JsonObject>()["id"] = true;
+  JsonObject rf = rfilter["tasks"].add<JsonObject>();
+  rf["id"] = true;
+  rf["reviewNote"] = true;
   JsonDocument review(&psram);
   code = authed("GET", "/v1/tasks?view=review&limit=50", "", &review, &rfilter);
   const bool reviewOk = code == 200;
@@ -406,6 +408,16 @@ static bool fetchToday() {
   board.count = n;
   board.openTotal = today["total"] | openN;
   board.reviewCount = reviewOk ? review["tasks"].as<JsonArray>().size() : board.reviewCount;
+  if (reviewOk) {
+    board.noteCount = 0;
+    for (JsonObject r : review["tasks"].as<JsonArray>()) {
+      const char *note = r["reviewNote"] | "";
+      if (!note[0] || board.noteCount >= MAX_NOTES) continue;
+      ReviewNote &rn = board.notes[board.noteCount++];
+      strlcpy(rn.id, r["id"] | "", sizeof(rn.id));
+      strlcpy(rn.text, note, sizeof(rn.text));
+    }
+  }
   const char *accent = today["accent"]["dark"] | "";
   if (strlen(accent) == 7 && accent[0] == '#') {
     const uint32_t v = strtoul(accent + 1, nullptr, 16);
