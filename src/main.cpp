@@ -6,7 +6,7 @@
 //   task  -(slide along the ring)-> the task under the finger
 //         -(swipe across the middle)-> next / previous task
 //         -(tap the open task's segment again, BOOT, or 20 s idle)-> home
-//   Hold BOOT: Wi-Fi setup. PWR: refresh.
+//   Buttons: see handleButtons.
 //
 // The ring is scrubbed, not tapped: 30-odd segments are too narrow for a tap
 // at the panel's edge, and a finger that rolls a few pixels stops being a
@@ -88,10 +88,72 @@ static void takeSnapshot() {
   if (ui.sel < 0 && ui.screen == SCREEN_TASK) goHome();
 }
 
+// The next open task after `from` (wrapping), or -1 when none is open.
+static int16_t nextOpen(int16_t from) {
+  const int16_t n = snap.count;
+  for (int16_t k = 1; k <= n; k++) {
+    const int16_t i = (int16_t)((from + k + n) % n);
+    if (!snap.tasks[i].done) return i;
+  }
+  return -1;
+}
+
+// The buttons work the ring without touching the glass:
+//   BOOT press   home: open the first open task. Task: the next open task.
+//   BOOT hold    task: complete it (or accept it from Review); the inner
+//                ring fills while you hold. Home: 5 s opens Wi-Fi setup.
+//   PWR press    task: back to the ring. Home: refresh now.
+// PWR held for seconds powers the board off in hardware; nothing uses it.
+static const uint32_t SETUP_HOLD_MS = 5000;
+static uint32_t bootSince = 0;      // millis() when BOOT went down, 0 = up
+static bool bootUsed = false;       // this hold already did something
+
+static bool handleButtons(const InputFrame &in, uint32_t ms) {
+  if (in.aDown && !bootSince) { bootSince = ms ? ms : 1; bootUsed = false; }
+  const uint32_t held = bootSince ? ms - bootSince : 0;
+  const bool ready = snap.state == NET_READY || snap.state == NET_OFFLINE;
+  const bool onTask = ready && ui.screen == SCREEN_TASK && ui.sel >= 0 && ui.sel < snap.count;
+
+  if (in.aDown) {
+    if (!bootUsed && onTask && !snap.tasks[ui.sel].done) {
+      ui.hold = (float)held / HOLD_COMPLETE_MS;
+      if (ui.hold >= 1) {
+        Serial.printf("boot held: complete %s\n", snap.tasks[ui.sel].title);
+        netComplete(snap.tasks[ui.sel].id);
+        ui.hold = 0;
+        ui.completedAt = ms;
+        bootUsed = true;
+      }
+    } else if (!bootUsed && !onTask && held >= SETUP_HOLD_MS) {
+      Serial.println("boot held: wi-fi setup");
+      netToggleSetup();
+      bootUsed = true;
+    }
+    return true;
+  }
+  if (bootSince) {   // released
+    bootSince = 0;
+    if (onTask) ui.hold = 0;
+    if (!bootUsed && held < 800 && ready) {
+      if (onTask) {
+        const int16_t i = nextOpen(ui.sel);
+        if (i >= 0) openTask(i);
+      } else {
+        openTask(firstOpen());
+      }
+    }
+    return true;
+  }
+  if (in.bPressed) {
+    if (onTask) goHome();
+    else netRefreshNow();
+    return true;
+  }
+  return false;
+}
+
 static void handleInput(const InputFrame &in, uint32_t ms) {
-  if (in.aLong) { Serial.println("boot held: wi-fi setup"); netToggleSetup(); return; }
-  if (in.aPressed) { goHome(); netRefreshNow(); return; }
-  if (in.bPressed) { netRefreshNow(); return; }
+  if (handleButtons(in, ms)) return;
   if (snap.state != NET_READY && snap.state != NET_OFFLINE) return;
 
   if (touchUsed) {
@@ -172,7 +234,7 @@ void loop() {
   takeSnapshot();
   handleInput(in, ms);
 
-  if (in.touchDown || in.touchBegan) lastTouchMs = ms;
+  if (in.touchDown || in.touchBegan || in.aDown || in.bPressed) lastTouchMs = ms;
   if (ui.screen == SCREEN_TASK && !in.touchDown && ms - lastTouchMs > TASK_IDLE_MS) goHome();
 
   // A moment after a completion, go back to the ring.
@@ -182,9 +244,9 @@ void loop() {
   }
 
   static uint32_t lastFrame = 0, wakeUntil = 0;
-  if (in.touchBegan || in.aPressed || in.aLong || in.bPressed) wakeUntil = ms + 15000;
+  if (in.touchBegan || in.aDown || in.bPressed) wakeUntil = ms + 15000;
   // Fast while a finger is down or something breathes; slow at rest.
-  const bool busy = in.touchDown || ui.hold > 0 || ui.completedAt || snap.reviewCount;
+  const bool busy = in.touchDown || in.aDown || ui.hold > 0 || ui.completedAt || snap.reviewCount;
   const uint32_t frameMs = busy ? 33 : 250;
   if (ms - lastFrame < frameMs) { delay(4); return; }
   lastFrame = ms;

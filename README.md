@@ -33,9 +33,10 @@ needs attention: overdue, due today, Review, then stuck.
 | hold the middle of a task | complete it (the inner ring fills first) |
 | swipe across the middle | next / previous task |
 | touch the open task's segment again | back to the ring (also after 20 s) |
-| BOOT | back to the ring and refresh |
-| hold BOOT | Wi-Fi setup (hotspot `septena-XXXX`, password on screen) |
-| PWR | refresh |
+| BOOT | home: open the first open task; task: next open task |
+| hold BOOT on a task | complete it (or accept it from Review) |
+| hold BOOT 5 s on the ring | Wi-Fi setup (hotspot `septena-XXXX`, password on screen) |
+| PWR | task: back to the ring; ring: refresh |
 
 ## Sign in
 

@@ -432,7 +432,7 @@ void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
                    "The code changes every ten minutes.", INK);
       return;
     case NET_CONNECTING:
-      drawCentered("Septena", "Joining Wi-Fi", "", "", "Hold BOOT for Wi-Fi setup.", INK);
+      drawCentered("Septena", "Joining Wi-Fi", "", "", "Hold BOOT for 5 s for Wi-Fi setup.", INK);
       return;
     case NET_NO_TIME:
       drawCentered("Septena", "Setting the clock", "", "", "", INK);
