@@ -1,0 +1,553 @@
+// Wi-Fi, the clock, sign-in and the Septena REST calls, on their own task so
+// a slow network never stalls the face. See septena.h.
+//
+// The backend surface is the thin-client REST API the Apple Watch uses
+// (septena backend/src/api/tasksRest.ts), behind the device sign-in by code
+// (ADR 0016): the orb holds an ordinary app session, nothing more.
+#include "septena.h"
+
+#include <ArduinoJson.h>
+#include <HTTPClient.h>
+#include <Preferences.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <WiFiMulti.h>
+#include <esp_heap_caps.h>
+#include <string.h>
+
+#include "config.h"
+#include "provision.h"
+#include "root_ca.h"
+
+#if __has_include("secrets.h")
+#include "secrets.h"
+#define HAS_SECRETS 1
+#else
+#define HAS_SECRETS 0
+#endif
+
+// ArduinoJson allocator that keeps documents in PSRAM.
+struct PsramAllocator : ArduinoJson::Allocator {
+  void *allocate(size_t n) override { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM); }
+  void deallocate(void *p) override { heap_caps_free(p); }
+  void *reallocate(void *p, size_t n) override {
+    return heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM);
+  }
+};
+static PsramAllocator psram;
+
+static Snapshot board;           // guarded by lock
+static SemaphoreHandle_t lock;
+static WiFiMulti *wifiMulti = nullptr;
+static uint8_t knownCount = 0;
+static volatile bool refreshAsked = false;
+static volatile bool setupToggle = false;
+static bool everConnected = false;
+
+// Tasks completed on this orb today. The server drops a completed task from
+// Today, so the orb keeps its own copy to draw the ring as a day's progress.
+static OrbTask doneList[MAX_TASKS];
+static uint8_t doneCount = 0;
+static char doneDay[11] = "";
+
+// Complete verbs waiting to be sent.
+static char pending[8][16];
+static uint8_t pendingCount = 0;
+
+// ---------------- Session ----------------
+//
+// The refresh token lives in NVS; the access token (1 h) only in RAM. The
+// server rotates the refresh token on every use, so the new one is written
+// before the access token is used.
+static Preferences prefs;
+static String refreshToken;
+static String accessToken;
+static uint32_t accessUntil = 0;
+
+static WiFiClientSecure tls;
+
+static void lockedBump() { board.seq++; }
+
+static void setState(NetState s) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  if (board.state != s) { board.state = s; lockedBump(); }
+  xSemaphoreGive(lock);
+}
+
+static void setError(const char *msg) {
+  Serial.printf("error: %s\n", msg);
+  xSemaphoreTake(lock, portMAX_DELAY);
+  strlcpy(board.error, msg, sizeof(board.error));
+  board.errorMs = millis();
+  lockedBump();
+  xSemaphoreGive(lock);
+}
+
+static void saveRefresh(const String &t) {
+  refreshToken = t;
+  prefs.begin("septena", false);
+  if (t.length()) prefs.putString("refresh", t);
+  else prefs.remove("refresh");
+  prefs.end();
+}
+
+bool netSnapshot(Snapshot *out, uint32_t have) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  const bool changed = board.seq != have;
+  if (changed) *out = board;
+  xSemaphoreGive(lock);
+  return changed;
+}
+
+void netRefreshNow() { refreshAsked = true; }
+void netToggleSetup() { setupToggle = true; }
+
+void netComplete(const char *id) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  for (uint8_t i = 0; i < board.count; i++) {
+    OrbTask &t = board.tasks[i];
+    if (strcmp(t.id, id) != 0 || t.done) continue;
+    t.done = true;
+    if (doneCount < MAX_TASKS) doneList[doneCount++] = t;
+    if (pendingCount < 8) strlcpy(pending[pendingCount++], id, 16);
+    lockedBump();
+    break;
+  }
+  xSemaphoreGive(lock);
+}
+
+// ---------------- HTTP ----------------
+
+// One request. Returns the HTTP status, or a negative number when the request
+// never got an answer (-1) or the answer did not parse (-2).
+static int api(const char *method, const String &path, const String &body, bool auth,
+               JsonDocument *out, JsonDocument *filter = nullptr) {
+  HTTPClient http;
+  http.useHTTP10(true);   // no chunked encoding, so the body can be parsed as a stream
+  http.setTimeout(15000);
+  if (!http.begin(tls, SEPTENA_HOST, 443, path, true)) return -1;
+  http.addHeader("X-Septena-Client", SEPTENA_CLIENT);
+  http.addHeader("X-Septena-TimeZone", TZ_IANA);
+  if (body.length()) http.addHeader("Content-Type", "application/json");
+  if (auth) http.addHeader("Authorization", "Bearer " + accessToken);
+  int code = http.sendRequest(method, (uint8_t *)body.c_str(), body.length());
+  if (code > 0 && out) {
+    DeserializationError e = filter
+        ? deserializeJson(*out, http.getStream(), DeserializationOption::Filter(*filter))
+        : deserializeJson(*out, http.getStream());
+    if (e && code >= 200 && code < 300) {
+      Serial.printf("json: %s\n", e.c_str());
+      code = -2;
+    }
+  }
+  if (code < 0) Serial.printf("http %s %s: %d\n", method, path.c_str(), code);
+  http.end();
+  return code;
+}
+
+enum Access : uint8_t { ACCESS_OK, ACCESS_SIGNED_OUT, ACCESS_NET };
+
+static void takeSession(JsonDocument &d) {
+  const char *r = d["refreshToken"] | "";
+  if (r[0]) saveRefresh(String(r));
+  accessToken = String((const char *)(d["accessToken"] | ""));
+  const uint32_t ttl = d["expiresIn"] | 3600;
+  accessUntil = millis() + (ttl > 120 ? ttl - 60 : ttl) * 1000UL;
+}
+
+static Access ensureAccess() {
+  if (accessToken.length() && (int32_t)(accessUntil - millis()) > 0) return ACCESS_OK;
+  if (!refreshToken.length()) return ACCESS_SIGNED_OUT;
+  JsonDocument req;
+  req["refreshToken"] = refreshToken;
+  String body;
+  serializeJson(req, body);
+  JsonDocument d(&psram);
+  const int code = api("POST", "/v1/auth/refresh", body, false, &d);
+  if (code == 200) {
+    takeSession(d);
+    Serial.println("auth: refreshed");
+    return accessToken.length() ? ACCESS_OK : ACCESS_NET;
+  }
+  if (code == 401 || code == 400) {
+    // Revoked in Septena (Settings, devices) or expired: sign in again.
+    Serial.printf("auth: refresh refused (%d), signing out\n", code);
+    saveRefresh("");
+    accessToken = "";
+    return ACCESS_SIGNED_OUT;
+  }
+  return ACCESS_NET;
+}
+
+// A call with the access token. On 401 it refreshes once and tries again.
+static int authed(const char *method, const String &path, const String &body,
+                  JsonDocument *out, JsonDocument *filter = nullptr) {
+  Access a = ensureAccess();
+  if (a == ACCESS_SIGNED_OUT) return 401;
+  if (a == ACCESS_NET) return -1;
+  int code = api(method, path, body, true, out, filter);
+  if (code == 401) {
+    accessToken = "";
+    a = ensureAccess();
+    if (a == ACCESS_SIGNED_OUT) return 401;
+    if (a == ACCESS_NET) return -1;
+    if (out) out->clear();
+    code = api(method, path, body, true, out, filter);
+  }
+  return code;
+}
+
+// ---------------- Sign-in by code ----------------
+
+static String pollSecret;
+static char pairCode[16] = "";
+static uint32_t pairUntil = 0, nextPoll = 0, pollEvery = 3000;
+
+static void clearPairing() {
+  pairCode[0] = 0;
+  pollSecret = "";
+  xSemaphoreTake(lock, portMAX_DELAY);
+  board.pairCode[0] = 0;
+  lockedBump();
+  xSemaphoreGive(lock);
+}
+
+static void pairStep() {
+  const uint32_t ms = millis();
+  if (!pairCode[0] || (int32_t)(ms - pairUntil) >= 0) {
+    JsonDocument req;
+    req["clientName"] = SEPTENA_CLIENT;
+    String body;
+    serializeJson(req, body);
+    JsonDocument d(&psram);
+    const int code = api("POST", "/v1/auth/device/start", body, false, &d);
+    if (code != 200) {
+      setError("Could not reach Septena");
+      vTaskDelay(pdMS_TO_TICKS(5000));
+      return;
+    }
+    strlcpy(pairCode, d["code"] | "", sizeof(pairCode));
+    pollSecret = String((const char *)(d["pollSecret"] | ""));
+    pairUntil = ms + (uint32_t)(d["expiresIn"] | 600) * 1000UL;
+    pollEvery = (uint32_t)(d["interval"] | 3) * 1000UL;
+    nextPoll = ms + pollEvery;
+    Serial.printf("pair: code %s\n", pairCode);
+    xSemaphoreTake(lock, portMAX_DELAY);
+    strlcpy(board.pairCode, pairCode, sizeof(board.pairCode));
+    board.state = NET_PAIRING;
+    lockedBump();
+    xSemaphoreGive(lock);
+    return;
+  }
+  if ((int32_t)(ms - nextPoll) < 0) return;
+  nextPoll = ms + pollEvery;
+  JsonDocument req;
+  req["code"] = pairCode;
+  req["pollSecret"] = pollSecret;
+  String body;
+  serializeJson(req, body);
+  JsonDocument d(&psram);
+  const int code = api("POST", "/v1/auth/device/poll", body, false, &d);
+  if (code == 202) return;
+  if (code == 410) {
+    Serial.println("pair: code expired");
+    clearPairing();
+    return;
+  }
+  if (code == 200) {
+    takeSession(d);
+    Serial.println("pair: signed in");
+    clearPairing();
+    setState(NET_READY);
+    refreshAsked = true;
+  }
+}
+
+// ---------------- Today ----------------
+
+static String groupOf(const OrbTask &t) { return t.inbox ? String("\x01") : String(t.area); }
+
+static void fillTask(OrbTask &t, JsonObject o) {
+  memset(&t, 0, sizeof(t));
+  strlcpy(t.id, o["id"] | "", sizeof(t.id));
+  strlcpy(t.title, o["title"] | "", sizeof(t.title));
+  strlcpy(t.area, o["area"] | "", sizeof(t.area));
+  strlcpy(t.deadline, o["deadline"] | "", sizeof(t.deadline));
+  t.days = o["daysOnToday"] | 0;
+  t.inbox = (o["inbox"] | false) || !t.area[0];
+}
+
+static bool fetchToday() {
+  JsonDocument filter;
+  filter["today"] = true;
+  filter["total"] = true;
+  JsonObject f = filter["tasks"].add<JsonObject>();
+  for (const char *k : {"id", "title", "area", "inbox", "daysOnToday", "deadline"}) f[k] = true;
+
+  JsonDocument today(&psram);
+  int code = authed("GET", "/v1/tasks?view=today&limit=" + String(MAX_TASKS), "", &today, &filter);
+  if (code == 401) { setState(NET_PAIRING); return false; }
+  if (code != 200) { setError("Could not load Today"); return false; }
+
+  JsonDocument rfilter;
+  rfilter["tasks"].add<JsonObject>()["id"] = true;
+  JsonDocument review(&psram);
+  code = authed("GET", "/v1/tasks?view=review&limit=50", "", &review, &rfilter);
+  const bool reviewOk = code == 200;
+
+  static OrbTask fresh[MAX_TASKS];
+  uint8_t n = 0;
+  const char *day = today["today"] | "";
+  // A new day starts a new ring.
+  if (strcmp(day, doneDay) != 0) {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    doneCount = 0;
+    xSemaphoreGive(lock);
+    strlcpy(doneDay, day, sizeof(doneDay));
+  }
+
+  // Server order is the app's order: Inbox first, then the filed tasks. The
+  // ring groups by area in order of first appearance, done tasks first in
+  // their group so each group fills from its start.
+  static OrbTask open[MAX_TASKS];
+  uint8_t openN = 0;
+  for (JsonObject o : today["tasks"].as<JsonArray>()) {
+    if (openN >= MAX_TASKS) break;
+    fillTask(open[openN], o);
+    if (reviewOk) {
+      for (JsonObject r : review["tasks"].as<JsonArray>()) {
+        if (strcmp(r["id"] | "", open[openN].id) == 0) { open[openN].review = true; break; }
+      }
+    }
+    openN++;
+  }
+
+  xSemaphoreTake(lock, portMAX_DELAY);
+  // Drop done copies the server still lists as open: completed elsewhere and
+  // reopened, or the verb is still in flight (then it stays done locally).
+  String groups[MAX_TASKS];
+  uint8_t groupN = 0;
+  auto addGroup = [&](const String &g) {
+    for (uint8_t i = 0; i < groupN; i++) if (groups[i] == g) return;
+    if (groupN < MAX_TASKS) groups[groupN++] = g;
+  };
+  addGroup(String("\x01"));
+  for (uint8_t i = 0; i < openN; i++) addGroup(groupOf(open[i]));
+  for (uint8_t i = 0; i < doneCount; i++) addGroup(groupOf(doneList[i]));
+  for (uint8_t g = 0; g < groupN && n < MAX_TASKS; g++) {
+    for (uint8_t i = 0; i < doneCount && n < MAX_TASKS; i++)
+      if (groupOf(doneList[i]) == groups[g]) { fresh[n] = doneList[i]; fresh[n].done = true; n++; }
+    for (uint8_t i = 0; i < openN && n < MAX_TASKS; i++) {
+      if (groupOf(open[i]) != groups[g]) continue;
+      bool isDone = false;
+      for (uint8_t k = 0; k < doneCount; k++) if (strcmp(doneList[k].id, open[i].id) == 0) isDone = true;
+      if (isDone) continue;
+      fresh[n++] = open[i];
+    }
+  }
+  memcpy(board.tasks, fresh, sizeof(OrbTask) * n);
+  board.count = n;
+  board.openTotal = today["total"] | openN;
+  board.reviewCount = reviewOk ? review["tasks"].as<JsonArray>().size() : board.reviewCount;
+  strlcpy(board.today, day, sizeof(board.today));
+  board.fetchedMs = millis();
+  board.state = NET_READY;
+  lockedBump();
+  xSemaphoreGive(lock);
+  Serial.printf("today %s: %u open, %u done, %u in review\n", day, openN, doneCount, board.reviewCount);
+  return true;
+}
+
+// Sends one waiting complete verb. A refusal puts the task back.
+static void sendPending() {
+  char id[16];
+  xSemaphoreTake(lock, portMAX_DELAY);
+  if (!pendingCount) { xSemaphoreGive(lock); return; }
+  strlcpy(id, pending[0], sizeof(id));
+  xSemaphoreGive(lock);
+
+  const int code = authed("POST", String("/v1/tasks/") + id + "/complete", "", nullptr);
+  const bool ok = code >= 200 && code < 300;
+  const bool retry = code < 0;   // no answer: keep it queued
+  if (!ok && retry) { vTaskDelay(pdMS_TO_TICKS(2000)); return; }
+
+  xSemaphoreTake(lock, portMAX_DELAY);
+  memmove(pending[0], pending[1], sizeof(pending[0]) * (pendingCount - 1));
+  pendingCount--;
+  if (!ok) {
+    for (uint8_t i = 0; i < doneCount; i++) {
+      if (strcmp(doneList[i].id, id) != 0) continue;
+      memmove(&doneList[i], &doneList[i + 1], sizeof(OrbTask) * (doneCount - i - 1));
+      doneCount--;
+      break;
+    }
+    for (uint8_t i = 0; i < board.count; i++)
+      if (strcmp(board.tasks[i].id, id) == 0) board.tasks[i].done = false;
+    lockedBump();
+  }
+  xSemaphoreGive(lock);
+  Serial.printf("complete %s: %d\n", id, code);
+  if (!ok) setError(code == 401 ? "Signed out of Septena" : "Could not complete. Try again.");
+  refreshAsked = true;
+}
+
+// ---------------- Wi-Fi ----------------
+
+static void loadNetworks() {
+  delete wifiMulti;
+  wifiMulti = new WiFiMulti();
+  knownCount = 0;
+  SavedNet saved[MAX_SAVED];
+  const uint8_t n = provLoad(saved, MAX_SAVED);
+  for (uint8_t i = 0; i < n; i++, knownCount++) wifiMulti->addAP(saved[i].ssid, saved[i].pass);
+#if HAS_SECRETS
+  for (const auto &c : WIFI_NETWORKS)
+    if (c.ssid && c.ssid[0] && strcmp(c.ssid, "your-ssid") != 0) {
+      wifiMulti->addAP(c.ssid, c.pass);
+      knownCount++;
+    }
+#endif
+  Serial.printf("wifi: %u known networks\n", knownCount);
+}
+
+static void setSetup(const char *ap, const char *pass, const char *note) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  board.state = NET_SETUP;
+  strlcpy(board.setupAp, ap, sizeof(board.setupAp));
+  strlcpy(board.setupPass, pass, sizeof(board.setupPass));
+  strlcpy(board.setupNote, note, sizeof(board.setupNote));
+  lockedBump();
+  xSemaphoreGive(lock);
+}
+
+// The device opens a hotspot "septena-XXXX" with a random 8-digit password,
+// both on the screen; a phone that joins it gets the setup page. Copied from
+// tinytram (a1471c4). It ends when the device joins a network, when BOOT is
+// held again, or after the timeout when it already knows networks.
+static const uint32_t SETUP_TIMEOUT_MS = 5 * 60 * 1000;
+
+static void runSetup(const char *why) {
+  setupToggle = false;
+  WiFi.disconnect();
+  WiFi.mode(WIFI_AP_STA);
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  char ap[24], pass[12];
+  snprintf(ap, sizeof(ap), "septena-%02X%02X", mac[4], mac[5]);
+  snprintf(pass, sizeof(pass), "%08lu", (unsigned long)(esp_random() % 100000000UL));
+  provStart(ap, pass);
+  provSetNote(why);
+  setSetup(ap, pass, why);
+  Serial.printf("setup: hotspot %s open\n", ap);
+
+  uint32_t until = millis() + SETUP_TIMEOUT_MS;
+  for (;;) {
+    SavedNet n;
+    if (provLoop(&n)) {
+      char msg[48];
+      snprintf(msg, sizeof(msg), "Joining %s", n.ssid);
+      setSetup(ap, pass, msg);
+      WiFi.begin(n.ssid, n.pass);
+      const uint32_t t0 = millis();
+      while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) {
+        SavedNet ignored;
+        provLoop(&ignored);
+        vTaskDelay(pdMS_TO_TICKS(20));
+      }
+      if (WiFi.status() == WL_CONNECTED) {
+        provSave(n);
+        Serial.printf("setup: joined %s, saved\n", n.ssid);
+        break;
+      }
+      WiFi.disconnect();
+      snprintf(msg, sizeof(msg), "Could not join %s", n.ssid);
+      provSetNote("Could not join that network. Check the name and password.");
+      setSetup(ap, pass, msg);
+      until = millis() + SETUP_TIMEOUT_MS;
+    }
+    if (setupToggle) { setupToggle = false; break; }
+    if (knownCount && (int32_t)(millis() - until) >= 0) break;
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+  provStop();
+  WiFi.mode(WIFI_STA);
+  loadNetworks();
+  setState(WiFi.status() == WL_CONNECTED ? NET_NO_TIME
+                                         : (everConnected ? NET_OFFLINE : NET_CONNECTING));
+}
+
+static const uint32_t JOIN_GRACE_MS = 60 * 1000;
+
+static bool timeValid() { return time(nullptr) > 1700000000; }
+
+static void netTask(void *) {
+  WiFi.mode(WIFI_STA);
+  WiFi.setHostname("septena-orb");
+  loadNetworks();
+  configTzTime(TZ_POSIX, "pool.ntp.org", "time.google.com");
+  tls.setCACert(SEPTENA_ROOT_CA);
+  uint32_t joinSince = millis();
+  uint32_t nextFetch = 0;
+
+  for (;;) {
+    if (setupToggle || !knownCount) {
+      runSetup(knownCount ? "" : "No Wi-Fi saved yet");
+      joinSince = millis();
+      continue;
+    }
+    if (WiFi.status() != WL_CONNECTED && wifiMulti->run(8000) != WL_CONNECTED) {
+      setState(everConnected ? NET_OFFLINE : NET_CONNECTING);
+      if (!everConnected && millis() - joinSince > JOIN_GRACE_MS) {
+        runSetup("Could not join a saved network");
+        joinSince = millis();
+        continue;
+      }
+      vTaskDelay(pdMS_TO_TICKS(2000));
+      continue;
+    }
+    if (!everConnected) {
+      everConnected = true;
+      Serial.printf("wifi: %s %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+    }
+    // TLS checks certificate dates, so nothing talks to Septena before NTP.
+    if (!timeValid()) {
+      setState(NET_NO_TIME);
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
+    if (!refreshToken.length()) {
+      accessToken = "";
+      pairStep();
+      vTaskDelay(pdMS_TO_TICKS(200));
+      continue;
+    }
+
+    sendPending();
+    const uint32_t ms = millis();
+    if (refreshAsked || (int32_t)(ms - nextFetch) >= 0) {
+      refreshAsked = false;
+      xSemaphoreTake(lock, portMAX_DELAY);
+      board.fetching = true;
+      lockedBump();
+      xSemaphoreGive(lock);
+      const bool ok = fetchToday();
+      xSemaphoreTake(lock, portMAX_DELAY);
+      board.fetching = false;
+      lockedBump();
+      xSemaphoreGive(lock);
+      nextFetch = millis() + (ok ? FETCH_EVERY_MS : FETCH_RETRY_MS);
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+}
+
+void netBegin() {
+  lock = xSemaphoreCreateMutex();
+  prefs.begin("septena", true);
+  refreshToken = prefs.getString("refresh", "");
+  prefs.end();
+  Serial.printf("auth: %s\n", refreshToken.length() ? "have a session" : "not signed in");
+  // TLS needs a deep stack. Core 0, next to the Wi-Fi stack; the face runs
+  // on the Arduino loop (core 1).
+  xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 1, nullptr, 0);
+}

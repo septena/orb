@@ -1,0 +1,8 @@
+.pio/
+.DS_Store
+.venv/
+__pycache__/
+*.bin
+src/secrets.h
+AGENTS.local.md
+work/

@@ -1,0 +1,65 @@
+# tinyseptena
+
+Your [Septena](https://septena.app) Today as a ring, on the
+[Waveshare ESP32-S3-Touch-AMOLED-1.75](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75)
+round display (466x466) over Wi-Fi.
+
+## What it shows
+
+One ring segment per task on Today, grouped by area with a wider gap between
+areas. Inbox comes first.
+
+| Segment | Means |
+| --- | --- |
+| grey | open |
+| amber | on Today 7 days or more |
+| hollow | in the Inbox |
+| white | done today |
+| orange, breathing | waits in Review (an agent finished it) |
+
+The middle shows how many tasks are left, and how many wait in Review or are
+stuck.
+
+## Controls
+
+| Input | Action |
+| --- | --- |
+| tap a segment | open that task |
+| tap the middle | open the first open task |
+| hold the middle of a task | complete it (the inner ring fills first) |
+| swipe on a task | next / previous task |
+| tap outside the middle of a task | back to the ring |
+| BOOT | back to the ring and refresh |
+| hold BOOT | Wi-Fi setup (hotspot `septena-XXXX`, password on screen) |
+| PWR | refresh |
+
+## Sign in
+
+On first start the orb shows an 8-character code. In Septena open Settings,
+then **Approve a sign-in**, and enter it. The orb then holds an ordinary app
+session; sign it out from Septena's device list.
+
+## Build and flash
+
+Needs [PlatformIO](https://platformio.org/).
+
+```sh
+pio run -t upload
+```
+
+Fonts (Inter, SIL OFL 1.1) and the TLS roots are generated:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install pillow
+.venv/bin/python scripts/build_assets.py
+```
+
+Wi-Fi networks can be built in through `src/secrets.h` (copy
+`src/secrets.example.h`); otherwise hold BOOT and set it up from a phone.
+
+## Data
+
+The orb talks to `api.septena.app` over TLS: `GET /v1/tasks?view=today`,
+`GET /v1/tasks?view=review` and `POST /v1/tasks/<id>/complete`, the same
+thin-client API the Apple Watch uses. Titles and area names only; notes are
+dropped on the device as the response is parsed.

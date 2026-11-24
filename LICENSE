@@ -1,0 +1,44 @@
+MIT License
+
+Copyright (c) 2026 Michell Zappa
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+Third-party material in this repository:
+
+- src/es8311.c, src/es8311.h, src/es8311_reg.h: Espressif Systems,
+  Apache License 2.0 (SPDX headers in the files).
+- assets/fonts/Lora-*.ttf and the glyph tables generated from them in
+  src/fonts/: Lora, Copyright 2011 The Lora Project Authors, SIL Open Font
+  License 1.1 (assets/fonts/OFL.txt).
+- assets/cards/*.webp: the Rider-Waite-Smith tarot (Pamela Colman Smith,
+  1909), public domain.
+- assets/decks/gptarot/*.webp: GPTarot artwork by Aesthetic Hermetics and
+  Michell Zappa, sourced from GPTarot.ai. These images are third-party
+  artwork and are not covered by this repository's MIT license.
+- assets/decks/marseille/*.webp: Marseille 1736 Major Arcana set supplied from
+  the project's ODX Notion deck collection. Redistribution status was not
+  independently verified; these images are not covered by this MIT license.
+- Thoth card names, correspondences, and original device meanings in
+  src/deck_content.cpp follow the Crowley system. No Crowley-Harris card
+  artwork is included.
+- The CST9217 touch protocol in src/board_input.cpp follows SensorLib
+  (Lewis He, MIT).
