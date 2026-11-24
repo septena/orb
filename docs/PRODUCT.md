@@ -10,8 +10,9 @@ and not a notification lamp.
 1. **Glance first.** The ring answers "how is today going" from across the desk.
    Text is for someone who looks closer.
 2. **It speaks up for one thing: something waits for you.** A hand-off or a
-   question from an agent. Deadlines and new tasks change the ring. They do not
-   interrupt.
+   question from an agent. Everything else is acknowledged, not announced: a
+   task that is done or added somewhere else shows for 2.5 seconds on an idle
+   ring, then the ring is calm again. Deadlines only change the ring.
 3. **Your hand acts.** Every write is a deliberate gesture. A card that arrives
    can never take a gesture that started before it was visible.
 4. **Calm by default.** One pulse per request. No sound. No pulse at night. No
@@ -29,6 +30,7 @@ and not a notification lamp.
 | Working | The one task you pinned, or the count |
 | An agent finishes or asks | One pulse, the title and the note; you hold to accept or tap an answer |
 | A thought | Hold, say it, see the words, accept; it is in the Inbox |
+| Added by you or an agent | The ring opens a new slot and names the task and who added it |
 | Done elsewhere | The slot fills and the task is named for a moment |
 | Today cleared | The comet |
 | Night | Dim and silent |

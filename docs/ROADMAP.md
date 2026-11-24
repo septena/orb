@@ -8,6 +8,7 @@ the next starts. The backend contract is septena
 |---|---|---|---|
 | **O0 Base** | Ghost check, day-cleared arc seen running; stale docs fixed | mz on the desk | Both seen by mz |
 | **O1 Reviews arrive** | A hand-off pulses, shows title and note, hold to accept; the count stays on home | firmware only | A hand-off is noticed without pressing a button |
+| **O1b Tasks added** | A created task opens its slot and is named, with who added it | CD0 | mz adds one on the phone and an agent adds one; both show |
 | **O2 Questions arrive** | Question and options; tap to answer; send back | CD1 | A question is answered from the desk |
 | **O3 One task now** | Pin the open task; the middle shows it | firmware only | A pin survives a restart and ends when the task is done |
 | **O4 Safe and quick** | Limited session, device list, live nudge | CD2, CD3 | A lost orb can be signed out; a change shows without the 30 s wait |
@@ -37,6 +38,22 @@ mz's desk.
 - **Night.** From 23:00 to 07:00 only the count changes.
 - **Failure.** A failed fetch keeps the last good list and announces nothing.
   An accept that fails says so and leaves the request there.
+
+## Rules for O1b: tasks added
+
+- **What.** The slot grows from nothing while the others make room (0.7 s), in
+  the accent. The middle shows "ADDED" or "ADDED BY YOUR AGENT" and the title
+  for 2.5 seconds, the same time as the ghost check. A task that is not on Today
+  gets the middle text and no slot.
+- **Source.** The added feed (septena #430), never a guess from a new id on
+  Today: that cannot tell "created" from "moved to Today".
+- **Baseline.** The first good list after a boot shows nothing. Tasks added on
+  this orb show nothing a second time.
+- **Many.** Two or more in one poll: "3 added", "by your agent" when all are.
+  One animation, never a queue of thirty.
+- **Order.** A review or question first, then done, then added.
+- **When.** Idle Today ring only, and not at night. Otherwise the ring just has
+  the new slot.
 
 ## Voice: what the hardware check found
 
