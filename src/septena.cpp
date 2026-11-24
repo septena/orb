@@ -12,6 +12,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <WiFiMulti.h>
+#include <base64.h>
 #include <esp_heap_caps.h>
 #include <string.h>
 
@@ -501,6 +502,7 @@ static bool fetchToday() {
   JsonDocument filter;
   filter["today"] = true;
   filter["total"] = true;
+  filter["accent"]["id"] = true;
   filter["accent"]["dark"] = true;
   JsonObject f = filter["tasks"].add<JsonObject>();
   for (const char *k : {"id", "title", "area", "inbox", "daysOnToday", "deadline", "starred"}) f[k] = true;
@@ -602,6 +604,9 @@ static bool fetchToday() {
     noteReviews(review["tasks"].as<JsonArray>());
   }
   const char *accent = today["accent"]["dark"] | "";
+  // Colorful is several colors, not blue. Its key color is the brand's, as on
+  // the app's Magic Plus; a fruit the user picked is an override.
+  if (strcmp(today["accent"]["id"] | "", "colorful") == 0) accent = BRAND_ACCENT;
   if (strlen(accent) == 7 && accent[0] == '#') {
     const uint32_t v = strtoul(accent + 1, nullptr, 16);
     const uint8_t r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
@@ -714,6 +719,134 @@ static bool fetchExtras() {
   return ucode == 200;
 }
 
+// ---------------- Live ----------------
+//
+// GET /v1/tasks/live (septena docs/COMPANION_DEVICES_SPEC.md section 4): a
+// WebSocket that sends {"rev":n} on every change to the account. It carries no
+// data; the orb refetches. Without it the orb polls. A client this small does
+// not need a library: text frames in, masked text and pongs out.
+static WiFiClientSecure liveTls;
+static bool liveUp = false;
+static uint32_t liveNext = 0, liveBackoff = 5000, livePingAt = 0, liveHeardAt = 0;
+static const uint32_t LIVE_PING_MS = 30000, LIVE_DEAD_MS = 75000;
+static const uint32_t LIVE_BACKOFF_MAX = 5 * 60 * 1000, LIVE_ABSENT_MS = 15 * 60 * 1000;
+
+static void liveDown(const char *why, uint32_t retryIn) {
+  if (liveUp) Serial.printf("live: down (%s)\n", why);
+  liveTls.stop();
+  liveUp = false;
+  liveNext = millis() + retryIn;
+}
+
+static void liveFail(const char *why) {
+  liveDown(why, liveBackoff);
+  liveBackoff = liveBackoff * 2 > LIVE_BACKOFF_MAX ? LIVE_BACKOFF_MAX : liveBackoff * 2;
+}
+
+static bool liveSend(uint8_t opcode, const uint8_t *data, uint8_t n) {
+  if (n > 125) return false;
+  uint8_t f[6 + 125];
+  f[0] = 0x80 | opcode;
+  f[1] = 0x80 | n;
+  const uint32_t mask = esp_random();
+  memcpy(f + 2, &mask, 4);
+  for (uint8_t i = 0; i < n; i++) f[6 + i] = data[i] ^ f[2 + (i & 3)];
+  return liveTls.write(f, 6 + n) == (size_t)(6 + n);
+}
+
+// Exactly n bytes, or false after two seconds.
+static bool liveRead(uint8_t *out, size_t n) {
+  const uint32_t t0 = millis();
+  size_t got = 0;
+  while (got < n) {
+    if (liveTls.available() > 0) {
+      const int r = liveTls.read(out + got, n - got);
+      if (r > 0) { got += r; continue; }
+    }
+    if (millis() - t0 > 2000 || !liveTls.connected()) return false;
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+  return true;
+}
+
+static void liveConnect() {
+  if (ensureAccess() != ACCESS_OK) { liveNext = millis() + 30000; return; }
+  liveTls.setCACert(SEPTENA_ROOT_CA);
+  if (!liveTls.connect(SEPTENA_HOST, 443, 8000)) { liveFail("connect"); return; }
+  uint8_t key[16];
+  esp_fill_random(key, sizeof(key));
+  String req = "GET /v1/tasks/live HTTP/1.1\r\nHost: " SEPTENA_HOST
+               "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+               "X-Septena-Client: " SEPTENA_CLIENT "\r\nSec-WebSocket-Key: ";
+  req += base64::encode(key, sizeof(key)) + "\r\nAuthorization: Bearer " + accessToken + "\r\n\r\n";
+  if (liveTls.write((const uint8_t *)req.c_str(), req.length()) != req.length()) { liveFail("write"); return; }
+  // The response head, byte by byte up to the blank line.
+  char head[16] = "";
+  uint16_t at = 0;
+  uint32_t tail = 0;
+  for (;;) {
+    uint8_t c;
+    if (at > 4096 || !liveRead(&c, 1)) { liveFail("head"); return; }
+    if (at < sizeof(head) - 1) { head[at] = (char)c; head[at + 1] = 0; }
+    at++;
+    tail = tail << 8 | c;
+    if (tail == 0x0D0A0D0A) break;
+  }
+  const int code = atoi(head + 9);   // "HTTP/1.1 101"
+  if (code != 101) {
+    Serial.printf("live: refused %d\n", code);
+    if (code == 401) accessToken = "";
+    // Not deployed, or not in the plan: polling does the work.
+    liveDown("refused", code == 404 || code == 402 || code == 403 ? LIVE_ABSENT_MS : 60000);
+    return;
+  }
+  liveUp = true;
+  liveBackoff = 5000;
+  liveHeardAt = livePingAt = millis();
+  Serial.printf("live: up, heap %lu\n", (unsigned long)ESP.getFreeHeap());
+}
+
+static void liveStep() {
+  static long lastRev = -1;
+  const uint32_t ms = millis();
+  if (!liveUp) {
+    if ((int32_t)(ms - liveNext) >= 0) liveConnect();
+    return;
+  }
+  while (liveTls.available() > 0) {
+    uint8_t h[2];
+    if (!liveRead(h, 2)) { liveFail("frame"); return; }
+    uint32_t n = h[1] & 0x7F;
+    if (n == 126) {
+      uint8_t e[2];
+      if (!liveRead(e, 2)) { liveFail("frame"); return; }
+      n = e[0] << 8 | e[1];
+    }
+    uint8_t body[256];
+    if ((h[1] & 0x80) || n >= sizeof(body)) { liveFail("frame size"); return; }
+    if (n && !liveRead(body, n)) { liveFail("frame"); return; }
+    body[n] = 0;
+    liveHeardAt = millis();
+    const uint8_t op = h[0] & 0x0F;
+    if (op == 8) { liveFail("closed"); return; }
+    if (op == 9) { liveSend(10, body, n < 125 ? n : 125); continue; }
+    if (op != 1) continue;
+    const char *r = strstr((const char *)body, "\"rev\":");
+    if (!r) continue;                // "pong"
+    const long rev = atol(r + 6);
+    if (rev == lastRev) continue;
+    lastRev = rev;
+    refreshAsked = true;
+    extrasAsked = true;
+  }
+  if (!liveTls.connected()) { liveFail("lost"); return; }
+  if (millis() - liveHeardAt > LIVE_DEAD_MS) { liveFail("silent"); return; }
+  if (millis() - livePingAt > LIVE_PING_MS) {
+    livePingAt = millis();
+    if (!liveSend(1, (const uint8_t *)"ping", 4)) liveFail("ping");
+  }
+}
+
 // ---------------- Wi-Fi ----------------
 
 static void loadNetworks() {
@@ -818,6 +951,7 @@ static void netTask(void *) {
       joinSince = millis();
       continue;
     }
+    if (WiFi.status() != WL_CONNECTED && liveUp) liveDown("wi-fi", 1000);
     if (WiFi.status() != WL_CONNECTED && wifiMulti->run(8000) != WL_CONNECTED) {
       setState(everConnected ? NET_OFFLINE : NET_CONNECTING);
       if (!everConnected && millis() - joinSince > JOIN_GRACE_MS) {
@@ -859,7 +993,7 @@ static void netTask(void *) {
       board.fetching = false;
       lockedBump();
       xSemaphoreGive(lock);
-      nextFetch = millis() + (ok && !refreshSoon ? FETCH_EVERY_MS : FETCH_RETRY_MS);
+      nextFetch = millis() + (!ok || refreshSoon ? FETCH_RETRY_MS : liveUp ? FETCH_LIVE_MS : FETCH_EVERY_MS);
       refreshSoon = false;
     }
     static uint32_t nextExtras = 0;
@@ -868,6 +1002,7 @@ static void netTask(void *) {
       const bool ok = fetchExtras();
       nextExtras = millis() + (ok ? EXTRAS_EVERY_MS : FETCH_RETRY_MS);
     }
+    if (board.fetchedMs) liveStep();
     vTaskDelay(pdMS_TO_TICKS(100));
   }
 }

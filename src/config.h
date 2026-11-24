@@ -12,6 +12,10 @@
 // The backend allows [\w .()-]{1,40}.
 #define SEPTENA_CLIENT "Septena Orb"
 
+// Persimmon, dark appearance (septena registry/tokens.json): the key color
+// under Colorful.
+#define BRAND_ACCENT "#FF7738"
+
 // ---------------- Time ----------------
 // The IANA zone decides what "today" means on the server (X-Septena-TimeZone).
 // The POSIX string drives the clock on the face. Keep the two in step.
@@ -20,6 +24,7 @@
 
 // ---------------- Timing ----------------
 static const uint32_t FETCH_EVERY_MS = 30000;   // Today and Review
+static const uint32_t FETCH_LIVE_MS = 120000;   // the same, while the live socket says when
 static const uint32_t FETCH_RETRY_MS = 10000;   // after a failed fetch
 static const uint32_t EXTRAS_EVERY_MS = 120000; // Week ahead
 static const uint32_t HOLD_COMPLETE_MS = 800;   // hold the middle this long to complete

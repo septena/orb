@@ -73,7 +73,7 @@ struct Snapshot {
   WeekDay week[7];
   bool weekValid = false;
   char today[11] = "";        // YYYY-MM-DD in the user's zone, from the server
-  uint16_t accent = 0x0C3F;   // the user's accent (dark variant), RGB565; Colorful blue until known
+  uint16_t accent = 0xFBA7;   // the key color (dark variant), RGB565; Persimmon until known
   uint32_t fetchedMs = 0;     // millis() of the last good fetch, 0 = never
   bool fetching = false;
   // NET_SETUP

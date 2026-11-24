@@ -19,10 +19,21 @@ completed task fills its slot rather than leaving the ring.
 | white, breathing | waits in Review (an agent finished it) |
 
 A dot inside the ring marks a task: red overdue, yellow due today, gold
-starred. The accent is the one you picked in Septena (Settings, Display).
+starred. The accent is the one you picked in Septena (Settings, Display). Under
+Colorful, the default, it is Persimmon, the brand color.
 
-The middle shows the time, how many tasks are left, and one line of what
-needs attention: overdue, due today, Review, then stuck.
+The middle shows the time, how many tasks are left, and one line of what is
+overdue, due today or stuck. Over the time: how many hand-offs wait in Review.
+
+What happens elsewhere shows on an idle ring, one thing at a time:
+
+| What | Shows |
+| --- | --- |
+| an agent hands work over | a circle opens across the ring; a card with the title and note for 8 s. Hold to accept, tap to open Review |
+| a task is added by you or an agent | its slot opens; "Added" or "Added by Claude" and the title for 2.5 s |
+| a task is done | its slot fills; "Just done" and the title for 2.5 s |
+
+At night only the ring and the count change.
 
 ## Screens
 
@@ -50,9 +61,6 @@ ring once. At most once a day.
 | BOOT | next screen |
 | hold BOOT | same as holding the middle; on a screen with nothing to act on, 5 s opens Wi-Fi setup |
 | PWR | back to the Today ring; on the Today ring, refresh |
-
-A task on Today that is completed somewhere else pulses its slot and is named
-in the middle for 2.5 seconds, on the Today ring only.
 
 What it is for: [docs/PRODUCT.md](docs/PRODUCT.md). What comes next:
 [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -87,7 +95,8 @@ Wi-Fi networks can be built in through `src/secrets.h` (copy
 ## Data
 
 The orb talks to `api.septena.app` over TLS, the thin-client API the Apple
-Watch uses: `GET /v1/tasks` with the views `today`, `review` and `completed`
-every 30 seconds, `upcoming` every 2 minutes, and
-`POST /v1/tasks/<id>/complete`. It keeps titles, area names, dates and the
-agent's review note. Task notes are dropped as the response is parsed.
+Watch uses: `GET /v1/tasks` with the views `today`, `review`, `completed`
+and `added` every 30 seconds,
+`upcoming` every 2 minutes, and `POST /v1/tasks/<id>/complete`. It keeps titles, area names, dates and the
+agent's review note. A WebSocket (`/v1/tasks/live`) says when something
+changed, and the orb then polls every 2 minutes instead. Task notes are dropped as the response is parsed.
