@@ -24,11 +24,11 @@ stuck.
 
 | Input | Action |
 | --- | --- |
-| tap a segment | open that task |
+| touch the ring | open the task under your finger; slide along the ring to move |
 | tap the middle | open the first open task |
 | hold the middle of a task | complete it (the inner ring fills first) |
-| swipe on a task | next / previous task |
-| tap outside the middle of a task | back to the ring |
+| swipe across the middle | next / previous task |
+| touch the open task's segment again | back to the ring (also after 20 s) |
 | BOOT | back to the ring and refresh |
 | hold BOOT | Wi-Fi setup (hotspot `septena-XXXX`, password on screen) |
 | PWR | refresh |

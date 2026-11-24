@@ -1,10 +1,17 @@
 // tinyseptena: Septena's Today as a ring, on the Waveshare
 // ESP32-S3-Touch-AMOLED-1.75 round board.
 //
-//   home  -(tap the ring)-> task -(hold the middle)-> complete -> home
+//   home  -(touch the ring)-> task -(hold the middle)-> complete -> home
 //         -(tap the middle)-> first open task
-//   task  -(swipe)-> next / previous task, -(tap outside the middle)-> home
-//   BOOT: home and refresh. Hold BOOT: Wi-Fi setup. PWR: refresh.
+//   task  -(slide along the ring)-> the task under the finger
+//         -(swipe across the middle)-> next / previous task
+//         -(tap the open task's segment again, BOOT, or 20 s idle)-> home
+//   Hold BOOT: Wi-Fi setup. PWR: refresh.
+//
+// The ring is scrubbed, not tapped: 30-odd segments are too narrow for a tap
+// at the panel's edge, and a finger that rolls a few pixels stops being a
+// tap. Touching the ring selects the segment under the finger and follows it
+// until the finger lifts.
 //
 // The Arduino loop draws; septena.cpp does the network on its own task.
 #include <Arduino.h>
@@ -23,6 +30,12 @@ static UiState ui;
 // While the finger that completed a task is still down, nothing else reacts.
 static bool touchUsed = false;
 static bool holdArmed = false;
+// A finger on the ring: the selection follows its angle.
+static bool scrubbing = false;
+static bool scrubMoved = false;
+static int16_t scrubStartSel = -1;
+static uint32_t lastTouchMs = 0;
+static const uint32_t TASK_IDLE_MS = 20000;
 
 static uint8_t appliedBrightness = 0;
 static void applyBrightness(uint8_t b) {
@@ -86,6 +99,27 @@ static void handleInput(const InputFrame &in, uint32_t ms) {
     return;
   }
 
+  if (in.touchBegan && faceInRing(in.x, in.y)) {
+    scrubbing = true;
+    scrubMoved = false;
+    scrubStartSel = ui.screen == SCREEN_TASK ? ui.sel : -1;
+  }
+  if (scrubbing) {
+    if (in.touchDown) {
+      const int16_t i = faceSegmentAt(snap, in.x, in.y);
+      if (i >= 0 && (ui.screen != SCREEN_TASK || i != ui.sel)) {
+        if (scrubStartSel >= 0 || ui.screen == SCREEN_TASK) scrubMoved = true;
+        openTask(i);
+      }
+    }
+    if (in.touchEnded || !in.touchDown) {
+      scrubbing = false;
+      // Touching the open task's own segment, without sliding off it, closes it.
+      if (!scrubMoved && scrubStartSel >= 0 && scrubStartSel == ui.sel) goHome();
+    }
+    return;
+  }
+
   if (ui.screen == SCREEN_TASK && ui.sel >= 0) {
     const OrbTask &t = snap.tasks[ui.sel];
     if (in.touchBegan) holdArmed = faceInCenter(in.x, in.y) && !t.done && !t.review;
@@ -108,21 +142,14 @@ static void handleInput(const InputFrame &in, uint32_t ms) {
       if (in.swipeLeft || in.swipeRight) {
         const int16_t n = snap.count;
         openTask((ui.sel + (in.swipeLeft ? 1 : n - 1)) % n);
-      } else if (in.tap && !wasHold) {
-        if (faceInRing(in.x, in.y)) openTask(faceSegmentAt(snap, in.x, in.y));
-        else goHome();
-      } else if (in.tap && wasHold) {
-        // Let go too early: stay on the task.
       }
+      // A tap or an early release in the middle stays on the task.
     }
     return;
   }
 
   // Home.
-  if (in.touchEnded && in.tap) {
-    if (faceInRing(in.x, in.y)) openTask(faceSegmentAt(snap, in.x, in.y));
-    else if (faceInCenter(in.x, in.y)) openTask(firstOpen());
-  }
+  if (in.touchEnded && in.tap && faceInCenter(in.x, in.y)) openTask(firstOpen());
 }
 
 void setup() {
@@ -144,6 +171,9 @@ void loop() {
   boardInputPoll(&in);
   takeSnapshot();
   handleInput(in, ms);
+
+  if (in.touchDown || in.touchBegan) lastTouchMs = ms;
+  if (ui.screen == SCREEN_TASK && !in.touchDown && ms - lastTouchMs > TASK_IDLE_MS) goHome();
 
   // A moment after a completion, go back to the ring.
   if (ui.completedAt && ms - ui.completedAt > 900) {
