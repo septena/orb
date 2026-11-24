@@ -128,7 +128,7 @@ def build_roots():
 # the orb shows the dial alone, cut out of the square with a soft circle.
 ICON_SRC = os.path.join(ROOT, "assets", "icon-dark-1024.png")
 ICON_DIAL_R = 420      # dial radius in the 1024 px source
-ICON_SIZE = 232        # px on the orb
+ICON_SIZE = 196        # px on the orb
 
 
 def build_icon():

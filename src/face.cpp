@@ -438,7 +438,7 @@ static void drawCentered(const char *title, const char *l1, const char *l2, cons
 // The boot screen: the Septena dial, with what the orb is doing under it.
 static void drawBoot(const char *status, const char *foot) {
   uint16_t *fb = gfx->fb();
-  const int16_t x0 = CX - ICON_SIZE / 2, y0 = CY - 34 - ICON_SIZE / 2;
+  const int16_t x0 = CX - ICON_SIZE / 2, y0 = CY - ICON_SIZE / 2;   // dead center
   for (int16_t y = 0; y < ICON_SIZE; y++)
     for (int16_t x = 0; x < ICON_SIZE; x++) {
       const uint32_t i = (uint32_t)y * ICON_SIZE + x;
@@ -447,8 +447,9 @@ static void drawBoot(const char *status, const char *foot) {
       uint16_t &dst = fb[(uint32_t)(y0 + y) * SCR_W + (x0 + x)];
       dst = blend565(dst, icon565[i], a);
     }
-  if (status && status[0]) txtCenter(inter_body, status, CX, CY + 124, MUTED);
-  if (foot && foot[0]) txtCenter(inter_small, foot, CX, CY + 150, FAINT, 1);
+  // What the orb is doing goes under the dial, a hint over it.
+  if (status && status[0]) txtCenter(inter_body, status, CX, CY + ICON_SIZE / 2 + 34, MUTED);
+  if (foot && foot[0]) txtCenter(inter_small, foot, CX, CY - ICON_SIZE / 2 - 22, FAINT, 1);
 }
 
 void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
