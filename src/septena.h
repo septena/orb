@@ -24,8 +24,9 @@ struct OrbTask {
   char deadline[11];    // YYYY-MM-DD or empty
   uint16_t days;        // days carried over on Today
   bool inbox;
+  bool starred;
   bool review;          // waits in Review (an agent finished it)
-  bool done;            // completed today on this orb
+  bool done;            // completed today (server, or this orb in flight)
 };
 
 struct Snapshot {
@@ -34,7 +35,8 @@ struct Snapshot {
   uint8_t count = 0;          // open + done, grouped: Inbox, then by area
   uint16_t openTotal = 0;     // open tasks on Today per the server
   uint8_t reviewCount = 0;
-  char today[11] = "";
+  char today[11] = "";        // YYYY-MM-DD in the user's zone, from the server
+  uint16_t accent = 0x0C3F;   // the user's accent (dark variant), RGB565; Colorful blue until known
   uint32_t fetchedMs = 0;     // millis() of the last good fetch, 0 = never
   bool fetching = false;
   // NET_SETUP

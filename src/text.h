@@ -6,6 +6,7 @@
 #include "aafont.h"
 
 extern const AaFont inter_big;     // 104px bold, digits only (32..63)
+extern const AaFont inter_clock;   // 46px, digits and ":" only (32..63)
 extern const AaFont inter_code;    // 46px, the sign-in code
 extern const AaFont inter_title;   // 30px, task titles
 extern const AaFont inter_body;    // 19px, body text

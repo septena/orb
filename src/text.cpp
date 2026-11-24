@@ -5,6 +5,7 @@
 #include "board_display.h"
 #include "fonts/inter_big.h"
 #include "fonts/inter_body.h"
+#include "fonts/inter_clock.h"
 #include "fonts/inter_code.h"
 #include "fonts/inter_small.h"
 #include "fonts/inter_title.h"

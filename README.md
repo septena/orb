@@ -11,14 +11,17 @@ areas. Inbox comes first.
 
 | Segment | Means |
 | --- | --- |
-| grey | open |
+| your accent, full | done today (on any device) |
+| your accent, dim | open |
 | amber | on Today 7 days or more |
 | hollow | in the Inbox |
-| white | done today |
-| orange, breathing | waits in Review (an agent finished it) |
+| white, breathing | waits in Review (an agent finished it) |
 
-The middle shows how many tasks are left, and how many wait in Review or are
-stuck.
+A dot inside the ring marks a task: red overdue, yellow due today, gold
+starred. The accent is the one you picked in Septena (Settings, Display).
+
+The middle shows the time, how many tasks are left, and one line of what
+needs attention: overdue, due today, Review, then stuck.
 
 ## Controls
 

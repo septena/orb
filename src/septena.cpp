@@ -274,20 +274,28 @@ static void fillTask(OrbTask &t, JsonObject o) {
   strlcpy(t.area, o["area"] | "", sizeof(t.area));
   strlcpy(t.deadline, o["deadline"] | "", sizeof(t.deadline));
   t.days = o["daysOnToday"] | 0;
+  t.starred = o["starred"] | false;
   t.inbox = (o["inbox"] | false) || !t.area[0];
+}
+
+static void fillDone(OrbTask &t, JsonObject o) {
+  fillTask(t, o);
+  t.done = true;
 }
 
 static bool fetchToday() {
   JsonDocument filter;
   filter["today"] = true;
   filter["total"] = true;
+  filter["accent"]["dark"] = true;
   JsonObject f = filter["tasks"].add<JsonObject>();
-  for (const char *k : {"id", "title", "area", "inbox", "daysOnToday", "deadline"}) f[k] = true;
+  for (const char *k : {"id", "title", "area", "inbox", "daysOnToday", "deadline", "starred"}) f[k] = true;
 
   JsonDocument today(&psram);
   int code = authed("GET", "/v1/tasks?view=today&limit=" + String(MAX_TASKS), "", &today, &filter);
   if (code == 401) { setState(NET_PAIRING); return false; }
   if (code != 200) { setError("Could not load Today"); return false; }
+  const char *day = today["today"] | "";
 
   JsonDocument rfilter;
   rfilter["tasks"].add<JsonObject>()["id"] = true;
@@ -295,10 +303,28 @@ static bool fetchToday() {
   code = authed("GET", "/v1/tasks?view=review&limit=50", "", &review, &rfilter);
   const bool reviewOk = code == 200;
 
+  // Done today, from the server: the completed view is newest first, so stop
+  // at the first task completed before today. completedAt is local time in
+  // the user's zone, so its date part compares with `today`.
+  JsonDocument cfilter;
+  JsonObject cf = cfilter["tasks"].add<JsonObject>();
+  for (const char *k : {"id", "title", "area", "inbox", "completedAt", "starred"}) cf[k] = true;
+  JsonDocument completed(&psram);
+  code = authed("GET", "/v1/tasks?view=completed&limit=" + String(MAX_TASKS), "", &completed, &cfilter);
+  const bool completedOk = code == 200;
+  static OrbTask serverDone[MAX_TASKS];
+  uint8_t serverDoneN = 0;
+  if (completedOk) {
+    for (JsonObject o : completed["tasks"].as<JsonArray>()) {
+      const char *at = o["completedAt"] | "";
+      if (strncmp(at, day, 10) != 0) break;
+      if (serverDoneN >= MAX_TASKS) break;
+      fillDone(serverDone[serverDoneN++], o);
+    }
+  }
+
   static OrbTask fresh[MAX_TASKS];
   uint8_t n = 0;
-  const char *day = today["today"] | "";
-  // A new day starts a new ring.
   if (strcmp(day, doneDay) != 0) {
     xSemaphoreTake(lock, portMAX_DELAY);
     doneCount = 0;
@@ -306,9 +332,6 @@ static bool fetchToday() {
     strlcpy(doneDay, day, sizeof(doneDay));
   }
 
-  // Server order is the app's order: Inbox first, then the filed tasks. The
-  // ring groups by area in order of first appearance, done tasks first in
-  // their group so each group fills from its start.
   static OrbTask open[MAX_TASKS];
   uint8_t openN = 0;
   for (JsonObject o : today["tasks"].as<JsonArray>()) {
@@ -323,8 +346,19 @@ static bool fetchToday() {
   }
 
   xSemaphoreTake(lock, portMAX_DELAY);
-  // Drop done copies the server still lists as open: completed elsewhere and
-  // reopened, or the verb is still in flight (then it stays done locally).
+  // Done = the server's list plus completions from this orb still in flight.
+  static OrbTask done[MAX_TASKS];
+  uint8_t doneN = 0;
+  for (uint8_t i = 0; i < serverDoneN; i++) done[doneN++] = serverDone[i];
+  for (uint8_t i = 0; i < doneCount && doneN < MAX_TASKS; i++) {
+    bool known = false;
+    for (uint8_t k = 0; k < serverDoneN; k++) if (strcmp(serverDone[k].id, doneList[i].id) == 0) known = true;
+    if (!known) { done[doneN] = doneList[i]; done[doneN].done = true; doneN++; }
+  }
+
+  // Server order is the app's order: Inbox first, then the filed tasks. The
+  // ring groups by area in order of first appearance, done tasks first in
+  // their group so each group fills from its start.
   String groups[MAX_TASKS];
   uint8_t groupN = 0;
   auto addGroup = [&](const String &g) {
@@ -333,14 +367,14 @@ static bool fetchToday() {
   };
   addGroup(String("\x01"));
   for (uint8_t i = 0; i < openN; i++) addGroup(groupOf(open[i]));
-  for (uint8_t i = 0; i < doneCount; i++) addGroup(groupOf(doneList[i]));
+  for (uint8_t i = 0; i < doneN; i++) addGroup(groupOf(done[i]));
   for (uint8_t g = 0; g < groupN && n < MAX_TASKS; g++) {
-    for (uint8_t i = 0; i < doneCount && n < MAX_TASKS; i++)
-      if (groupOf(doneList[i]) == groups[g]) { fresh[n] = doneList[i]; fresh[n].done = true; n++; }
+    for (uint8_t i = 0; i < doneN && n < MAX_TASKS; i++)
+      if (groupOf(done[i]) == groups[g]) fresh[n++] = done[i];
     for (uint8_t i = 0; i < openN && n < MAX_TASKS; i++) {
       if (groupOf(open[i]) != groups[g]) continue;
       bool isDone = false;
-      for (uint8_t k = 0; k < doneCount; k++) if (strcmp(doneList[k].id, open[i].id) == 0) isDone = true;
+      for (uint8_t k = 0; k < doneN; k++) if (strcmp(done[k].id, open[i].id) == 0) isDone = true;
       if (isDone) continue;
       fresh[n++] = open[i];
     }
@@ -349,12 +383,19 @@ static bool fetchToday() {
   board.count = n;
   board.openTotal = today["total"] | openN;
   board.reviewCount = reviewOk ? review["tasks"].as<JsonArray>().size() : board.reviewCount;
+  const char *accent = today["accent"]["dark"] | "";
+  if (strlen(accent) == 7 && accent[0] == '#') {
+    const uint32_t v = strtoul(accent + 1, nullptr, 16);
+    const uint8_t r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
+    board.accent = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+  }
   strlcpy(board.today, day, sizeof(board.today));
   board.fetchedMs = millis();
   board.state = NET_READY;
   lockedBump();
   xSemaphoreGive(lock);
-  Serial.printf("today %s: %u open, %u done, %u in review\n", day, openN, doneCount, board.reviewCount);
+  Serial.printf("today %s: %u open, %u done (%u from server), %u in review, accent %s\n", day,
+                openN, doneN, serverDoneN, board.reviewCount, accent[0] ? accent : "none");
   return true;
 }
 

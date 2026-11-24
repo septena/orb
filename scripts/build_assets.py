@@ -26,6 +26,7 @@ FONT_DIR = os.path.join(ROOT, "assets", "fonts")
 # '?' (63): the renderer falls back to '?', so it must be in range.
 FONTS = [
     ("inter_big", "Inter.ttf", 104, 700, 32, 63),
+    ("inter_clock", "Inter.ttf", 46, 500, 32, 63),
     ("inter_code", "Inter.ttf", 46, 600, 32, 126),
     ("inter_title", "Inter.ttf", 30, 600, 32, 126),
     ("inter_body", "Inter.ttf", 19, 500, 32, 126),

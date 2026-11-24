@@ -23,16 +23,22 @@ static const uint16_t FAINT = rgb(0x5E, 0x5C, 0x58);
 static const uint16_t OPEN = rgb(0x4A, 0x49, 0x46);
 static const uint16_t TRACK = rgb(0x2A, 0x2A, 0x28);
 static const uint16_t STUCK = rgb(0xE0, 0xA3, 0x3A);
-static const uint16_t ACCENT = rgb(0xF0, 0x7A, 0x52);
-static const uint16_t DONE = rgb(0x47, 0xB8, 0x84);
+// Semantic colors, from the registry's DESIGN_TOKENS (dark appearance):
+// overdueRed = systemRed, todayAccent for due today, systemYellow for starred.
+static const uint16_t OVERDUE = rgb(0xFF, 0x45, 0x3A);
+static const uint16_t DUE_TODAY = rgb(0xF5, 0xC7, 0x21);
+static const uint16_t STARRED = rgb(0xFF, 0xD6, 0x0A);
 
 static const int16_t CX = SCR_W / 2, CY = SCR_H / 2;
 // Bands, in px from the center.
 static const float RING_IN = 185, RING_OUT = 215;     // the task ring
 static const float HOLLOW = 3.2f;                      // Inbox outline width
 static const float SEL_IN = 221, SEL_OUT = 226;       // selection mark
+static const float MARK_R = 175, MARK_DOT = 3.6f;     // overdue / due / starred dot
 static const float PROG_IN = 150, PROG_OUT = 156;     // hold-to-complete
 static const float BAND_IN = PROG_IN - 2, BAND_OUT = SEL_OUT + 2;
+
+enum Mark : uint8_t { MARK_NONE = 0, MARK_STARRED, MARK_DUE, MARK_OVERDUE };
 
 struct RingPx {
   uint32_t idx;    // framebuffer index
@@ -143,11 +149,29 @@ static inline uint8_t edgeAlpha(float r, float in, float out) {
   return (uint8_t)(a * 255);
 }
 
-static uint16_t segColor(const OrbTask &t) {
-  if (t.done) return INK;
-  if (t.review) return ACCENT;
-  if (t.inbox) return MUTED;
-  return t.days >= 7 ? STUCK : OPEN;
+// Done tasks fill in the user's accent; open ones are the same hue, dim, so
+// the ring reads as a day filling up. Stuck stays amber; Review is white,
+// breathing, because it waits for the user.
+static uint16_t segColor(const Snapshot &s, const OrbTask &t) {
+  if (t.done) return s.accent;
+  if (t.review) return INK;
+  if (t.inbox) return blend565(BLACK, s.accent, 170);
+  if (t.days >= 7) return blend565(BLACK, STUCK, 190);
+  return blend565(BLACK, s.accent, 72);
+}
+
+static Mark markOf(const Snapshot &s, const OrbTask &t) {
+  if (t.done) return MARK_NONE;
+  if (t.deadline[0] && s.today[0]) {
+    const int c = strcmp(t.deadline, s.today);
+    if (c < 0) return MARK_OVERDUE;
+    if (c == 0) return MARK_DUE;
+  }
+  return t.starred ? MARK_STARRED : MARK_NONE;
+}
+
+static uint16_t markColor(Mark m) {
+  return m == MARK_OVERDUE ? OVERDUE : m == MARK_DUE ? DUE_TODAY : STARRED;
 }
 
 static void drawRing(const Snapshot &s, const UiState &ui, bool showProgress, uint32_t ms) {
@@ -157,11 +181,11 @@ static void drawRing(const Snapshot &s, const UiState &ui, bool showProgress, ui
   const bool dim = ui.screen == SCREEN_TASK;
   uint16_t colors[MAX_TASKS];
   for (uint8_t i = 0; i < s.count; i++) {
-    uint16_t c = segColor(s.tasks[i]);
+    uint16_t c = segColor(s, s.tasks[i]);
     if (s.tasks[i].review && !s.tasks[i].done) {
       // Review breathes, slowly.
       const float p = 0.6f + 0.4f * (0.5f + 0.5f * sinf(ms / 600.0f));
-      c = blend565(BLACK, c, (uint8_t)(p * 255));
+      c = blend565(BLACK, c, (uint8_t)(p * 200));
     }
     if (dim && i != ui.sel) c = blend565(BLACK, c, 90);
     colors[i] = c;
@@ -191,9 +215,28 @@ static void drawRing(const Snapshot &s, const UiState &ui, bool showProgress, ui
     } else if (showProgress && r >= PROG_IN - 1 && r <= PROG_OUT + 1) {
       const uint8_t a = edgeAlpha(r, PROG_IN, PROG_OUT);
       if (!a) continue;
-      const uint16_t c = (ui.hold > 0 && p.ang <= progAng) ? DONE : TRACK;
+      const uint16_t c = (ui.hold > 0 && p.ang <= progAng) ? s.accent : TRACK;
       fb[p.idx] = blend565(fb[p.idx], c, a);
     }
+  }
+  // A dot inside the ring for overdue, due today and starred.
+  float a0[MAX_TASKS], a1[MAX_TASKS];
+  layout(s, a0, a1);
+  for (uint8_t i = 0; i < s.count; i++) {
+    const Mark m = markOf(s, s.tasks[i]);
+    if (m == MARK_NONE) continue;
+    uint16_t c = markColor(m);
+    if (dim && i != ui.sel) c = blend565(BLACK, c, 110);
+    const float t = (a0[i] + a1[i]) / 2 * 2 * (float)M_PI;
+    const float mx = CX + sinf(t) * MARK_R, my = CY - cosf(t) * MARK_R;
+    for (int16_t y = (int16_t)(my - 5); y <= (int16_t)(my + 5); y++)
+      for (int16_t x = (int16_t)(mx - 5); x <= (int16_t)(mx + 5); x++) {
+        const float d = hypotf(x + 0.5f - mx, y + 0.5f - my);
+        const float al = MARK_DOT + 0.5f - d;
+        if (al <= 0) continue;
+        uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
+        dst = blend565(dst, c, al >= 1 ? 255 : (uint8_t)(al * 255));
+      }
   }
 }
 
@@ -224,47 +267,63 @@ static void clockText(char *out, size_t cap) {
 static void drawStatusLine(const Snapshot &s, uint32_t ms) {
   char line[72] = "";
   uint16_t col = FAINT;
-  if (s.error[0] && ms - s.errorMs < 6000) { strlcpy(line, s.error, sizeof(line)); col = ACCENT; }
+  if (s.error[0] && ms - s.errorMs < 6000) { strlcpy(line, s.error, sizeof(line)); col = OVERDUE; }
   else if (s.state == NET_OFFLINE) strlcpy(line, "Offline", sizeof(line));
   else if (s.fetching && !s.fetchedMs) strlcpy(line, "Loading Today", sizeof(line));
-  if (line[0]) txtCenter(inter_small, line, CX, CY + 128, col, 1);
+  if (line[0]) txtCenter(inter_small, line, CX, CY + 136, col, 1);
 }
 
 static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   drawRing(s, ui, false, ms);
   char clock[8];
   clockText(clock, sizeof(clock));
-  txtCenter(inter_small, clock, CX, CY - 110, MUTED, 1);
+  txtCenter(inter_clock, clock, CX, CY - 78, INK);
   if (!s.fetchedMs) {
-    txtCenter(inter_title, "Septena", CX, CY + 10, INK);
+    txtCenter(inter_title, "Septena", CX, CY + 30, MUTED);
     drawStatusLine(s, ms);
     return;
   }
-  uint8_t open = 0, stuck = 0, review = 0;
+  uint8_t open = 0, stuck = 0, review = 0, overdue = 0, due = 0;
   for (uint8_t i = 0; i < s.count; i++) {
     const OrbTask &t = s.tasks[i];
     if (t.done) continue;
     open++;
     if (t.days >= 7) stuck++;
     if (t.review) review++;
+    const Mark m = markOf(s, t);
+    if (m == MARK_OVERDUE) overdue++;
+    if (m == MARK_DUE) due++;
   }
   if (!s.count || !open) {
-    txtCenter(inter_title, "Today is clear", CX, CY + 10, INK);
+    txtCenter(inter_title, "Today is clear", CX, CY + 30, s.accent);
     drawStatusLine(s, ms);
     return;
   }
   char num[8];
   snprintf(num, sizeof(num), "%u", open);
-  txtCenter(inter_big, num, CX, CY + 12, INK);
+  txtCenter(inter_big, num, CX, CY + 44, INK);
   char sub[40];
   snprintf(sub, sizeof(sub), "of %u left today", s.count);
-  txtCenter(inter_body, sub, CX, CY + 48, MUTED);
-  char note[40] = "";
+  txtCenter(inter_body, sub, CX, CY + 76, MUTED);
+  // One line of what needs attention, most urgent first.
+  char note[48] = "";
   uint16_t col = MUTED;
-  if (review) { snprintf(note, sizeof(note), "%u to review", review); col = ACCENT; }
+  if (overdue && due) { snprintf(note, sizeof(note), "%u overdue, %u due today", overdue, due); col = OVERDUE; }
+  else if (overdue) { snprintf(note, sizeof(note), "%u overdue", overdue); col = OVERDUE; }
+  else if (due) { snprintf(note, sizeof(note), "%u due today", due); col = DUE_TODAY; }
+  else if (review) { snprintf(note, sizeof(note), "%u to review", review); col = INK; }
   else if (stuck) { snprintf(note, sizeof(note), "%u stuck 7+ days", stuck); col = STUCK; }
-  if (note[0]) txtCenter(inter_body, note, CX, CY + 92, col);
+  if (note[0]) txtCenter(inter_body, note, CX, CY + 106, col);
   drawStatusLine(s, ms);
+}
+
+static const char *MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+// "2026-12-21" -> "21 Dec".
+static void shortDate(const char *ymd, char *out, size_t cap) {
+  int y, m, d;
+  if (sscanf(ymd, "%d-%d-%d", &y, &m, &d) == 3 && m >= 1 && m <= 12) snprintf(out, cap, "%d %s", d, MONTHS[m - 1]);
+  else strlcpy(out, ymd, cap);
 }
 
 static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
@@ -272,9 +331,10 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
   const bool canComplete = !t.done && !t.review;
   drawRing(s, ui, canComplete, ms);
 
-  char label[48];
+  char label[64];
   upper(t.inbox ? "Inbox" : t.area, label, sizeof(label));
-  txtCenter(inter_small, label, CX, CY - 92, MUTED, 2);
+  if (t.starred) strlcat(label, "  \xE2\x80\xA2  STARRED", sizeof(label));
+  txtCenter(inter_small, label, CX, CY - 92, t.starred ? STARRED : MUTED, 2);
 
   // Title: up to three lines, centered in the circle's chord.
   int16_t lines = 0;
@@ -290,18 +350,23 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
 
   char meta[40] = "";
   uint16_t mcol = MUTED;
-  if (t.done) { strlcpy(meta, "Done", sizeof(meta)); mcol = DONE; }
-  else if (t.review) { strlcpy(meta, "Ready for review", sizeof(meta)); mcol = ACCENT; }
+  const Mark mk = markOf(s, t);
+  char when[16] = "";
+  if (t.deadline[0]) shortDate(t.deadline, when, sizeof(when));
+  if (t.done) { strlcpy(meta, "Done", sizeof(meta)); mcol = s.accent; }
+  else if (t.review) { strlcpy(meta, "Ready for review", sizeof(meta)); mcol = INK; }
+  else if (mk == MARK_OVERDUE) { snprintf(meta, sizeof(meta), "Overdue, was due %s", when); mcol = OVERDUE; }
+  else if (mk == MARK_DUE) { strlcpy(meta, "Due today", sizeof(meta)); mcol = DUE_TODAY; }
   else if (t.days >= 1) {
     snprintf(meta, sizeof(meta), "On Today %u day%s", t.days, t.days == 1 ? "" : "s");
     if (t.days >= 7) mcol = STUCK;
-  } else if (t.deadline[0]) snprintf(meta, sizeof(meta), "Due %s", t.deadline);
+  } else if (t.deadline[0]) snprintf(meta, sizeof(meta), "Due %s", when);
   if (meta[0]) txtCenter(inter_body, meta, CX, CY + 78, mcol);
 
   const char *hint = t.review ? "Accept it in Septena"
                    : t.done   ? ""
                    : ui.hold > 0 ? "Keep holding" : "Hold to complete";
-  if (hint[0]) txtCenter(inter_small, hint, CX, CY + 110, ui.hold > 0 ? DONE : FAINT, 1);
+  if (hint[0]) txtCenter(inter_small, hint, CX, CY + 110, ui.hold > 0 ? s.accent : FAINT, 1);
 }
 
 static void drawCentered(const char *title, const char *l1, const char *l2, const char *big,
