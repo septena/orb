@@ -300,7 +300,7 @@ static void drawStatusLine(const Snapshot &s, uint32_t ms) {
   if (s.error[0] && ms - s.errorMs < 6000) { strlcpy(line, s.error, sizeof(line)); col = OVERDUE; }
   else if (s.state == NET_OFFLINE) strlcpy(line, "Offline", sizeof(line));
   else if (s.fetching && !s.fetchedMs) strlcpy(line, "Loading Today", sizeof(line));
-  if (line[0]) txtCenter(inter_small, line, CX, CY + 136, col, 1);
+  if (line[0]) txtCenter(inter_small, line, CX, CY + 146, col, 1);
 }
 
 static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
@@ -334,7 +334,7 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   txtCenter(inter_big, num, CX, CY + 44, INK);
   char sub[40];
   snprintf(sub, sizeof(sub), "of %u left today", s.count);
-  txtCenter(inter_body, sub, CX, CY + 76, MUTED);
+  txtCenter(inter_title, sub, CX, CY + 86, MUTED);
   // One line of what needs attention, most urgent first.
   char note[48] = "";
   uint16_t col = MUTED;
@@ -343,7 +343,7 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   else if (due) { snprintf(note, sizeof(note), "%u due today", due); col = DUE_TODAY; }
   else if (review) { snprintf(note, sizeof(note), "%u to review", review); col = INK; }
   else if (stuck) { snprintf(note, sizeof(note), "%u stuck 7+ days", stuck); col = STUCK; }
-  if (note[0]) txtCenter(inter_body, note, CX, CY + 106, col);
+  if (note[0]) txtCenter(inter_body, note, CX, CY + 120, col);
   drawStatusLine(s, ms);
 }
 
