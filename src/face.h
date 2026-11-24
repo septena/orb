@@ -18,6 +18,12 @@ struct UiState {
   uint32_t completedAt = 0;    // millis() of the last completion, 0 = none
   uint32_t refreshAt = 0;      // millis() of a refresh asked by a button, 0 = none
   uint32_t clearedAt = 0;      // millis() the last open Today task was done, 0 = none
+  // A task completed on another device: its slot pulses and the middle names
+  // it for a moment, the app's ghost check. ghostAt 0 = none.
+  char ghostIds[6][16] = {};
+  uint8_t ghostN = 0;
+  char ghostTitle[112] = "";
+  uint32_t ghostAt = 0;
 };
 
 void faceBegin();
@@ -29,5 +35,8 @@ bool faceInRing(int16_t x, int16_t y);
 bool faceInCenter(int16_t x, int16_t y);
 // The segment of an n-segment ring nearest the touch's angle, or -1.
 int16_t faceSegmentAt(uint8_t n, int16_t x, int16_t y);
+// How long the ghost check shows (the Mac list's KitMotion.settleDelay).
+static const uint32_t GHOST_MS = 2500;
+bool faceGhosting(const UiState &ui, uint32_t ms);
 // True while the day-cleared flourish plays.
 bool faceCelebrating(const UiState &ui, uint32_t ms);

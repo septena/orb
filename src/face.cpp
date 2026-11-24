@@ -129,6 +129,8 @@ int16_t faceSegmentAt(uint8_t n, int16_t x, int16_t y) {
 
 // ---------------- Drawing ----------------
 
+static float easeInOut(float x) { return x < 0.5f ? 2 * x * x : 1 - powf(-2 * x + 2, 2) / 2; }
+
 static inline uint8_t edgeAlpha(float r, float in, float out) {
   const float a = fminf(r - in, out - r) + 0.5f;
   if (a <= 0) return 0;
@@ -363,8 +365,58 @@ static void drawStatusLine(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (line[0]) txtCenter(inter_small, line, CX, CY + 152, col, 1);
 }
 
+bool faceGhosting(const UiState &ui, uint32_t ms) {
+  return ui.ghostAt && ms - ui.ghostAt < GHOST_MS;
+}
+
+// A check pulse on each slot another device just filled: one ring opening
+// from the slot, fading as it grows. Drawn on the home ring only.
+static void drawGhostPulse(const Snapshot &s, const UiState &ui, uint32_t ms) {
+  const float p = (float)(ms - ui.ghostAt) / 700.0f;
+  if (p >= 1) return;
+  float a0[MAX_TASKS], a1[MAX_TASKS];
+  layout(s.count, a0, a1);
+  uint16_t *fb = gfx->fb();
+  const float rad = 8 + 26 * easeInOut(p), al0 = (1 - p) * 0.9f;
+  for (uint8_t g = 0; g < ui.ghostN; g++)
+    for (uint8_t i = 0; i < s.count; i++) {
+      if (strcmp(s.tasks[i].id, ui.ghostIds[g]) != 0) continue;
+      const float t = (a0[i] + a1[i]) / 2 * 2 * (float)M_PI;
+      const float mx = CX + sinf(t) * MARK_R, my = CY - cosf(t) * MARK_R;
+      const int16_t reach = (int16_t)(rad + 4);
+      for (int16_t y = (int16_t)my - reach; y <= (int16_t)my + reach; y++) {
+        if (y < 0 || y >= SCR_H) continue;
+        for (int16_t x = (int16_t)mx - reach; x <= (int16_t)mx + reach; x++) {
+          if (x < 0 || x >= SCR_W) continue;
+          const float d = fabsf(hypotf(x + 0.5f - mx, y + 0.5f - my) - rad);
+          const float al = fminf(1, fmaxf(0, 1.8f - d)) * al0;
+          if (al <= 0) continue;
+          uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
+          dst = blend565(dst, s.accent, (uint8_t)(al * 255));
+        }
+      }
+      break;
+    }
+}
+
+// The middle while a ghost check shows: the task that was just done.
+static void drawGhostText(const Snapshot &s, const UiState &ui) {
+  txtCenter(inter_small, "JUST DONE", CX, CY - 60, s.accent, 2);
+  txtWrappedFn(inter_title, ui.ghostTitle, innerChord, CY - 8, 36, INK, 3);
+  if (ui.ghostN > 1) {
+    char more[24];
+    snprintf(more, sizeof(more), "and %u more", ui.ghostN - 1);
+    txtCenter(inter_body, more, CX, CY + 106, MUTED);
+  }
+}
+
 static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   drawTodayRing(s, -1, -1, ms);
+  if (faceGhosting(ui, ms)) {
+    drawGhostText(s, ui);
+    drawGhostPulse(s, ui, ms);
+    return;
+  }
   char clock[8];
   clockText(clock, sizeof(clock));
   txtCenter(inter_title, clock, CX, CY - 96, MUTED);
@@ -578,7 +630,6 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
 static const uint32_t ARC_TRAVEL_MS = 800, ARC_FADE_IN_MS = 120, ARC_FADE_OUT_MS = 400;
 static const float ARC_R = MARK_R;
 
-static float easeInOut(float x) { return x < 0.5f ? 2 * x * x : 1 - powf(-2 * x + 2, 2) / 2; }
 
 bool faceCelebrating(const UiState &ui, uint32_t ms) {
   return ui.clearedAt && ms - ui.clearedAt < ARC_TRAVEL_MS + ARC_FADE_OUT_MS;

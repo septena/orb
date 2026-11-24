@@ -95,9 +95,20 @@ static const OrbTask *holdTarget() {
   }
 }
 
+// Tasks this orb completed itself, so their echo is not mistaken for
+// another device's completion. A ring of the last eight.
+static char localDone[8][16];
+static uint8_t localDoneAt = 0;
+
+static bool isLocalDone(const char *id) {
+  for (uint8_t i = 0; i < 8; i++) if (strcmp(localDone[i], id) == 0) return true;
+  return false;
+}
+
 static void holdDone(uint32_t ms) {
   const OrbTask *t = holdTarget();
   if (!t || t->done) return;
+  strlcpy(localDone[localDoneAt++ % 8], t->id, 16);
   Serial.printf("hold: complete %s\n", t->title);
   netComplete(t->id);
   ui.hold = 0;
@@ -130,8 +141,31 @@ static void takeSnapshot() {
   if (ui.reviewSel >= 0 && ui.reviewSel < snap.reviewN) strlcpy(review, snap.review[ui.reviewSel].t.id, 16);
   static uint8_t lastOpen = 0xFF;
   static char celebratedDay[11] = "";
+  // Open ids before the new snapshot, to see which became done elsewhere.
+  static char prevOpen[MAX_TASKS][16];
+  static uint8_t prevOpenN = 0;
+  prevOpenN = 0;
+  if (snap.fetchedMs)
+    for (uint8_t i = 0; i < snap.count; i++)
+      if (!snap.tasks[i].done) strlcpy(prevOpen[prevOpenN++], snap.tasks[i].id, 16);
   if (!netSnapshot(&snap, snapSeq)) return;
   snapSeq = snap.seq;
+  uint8_t ghosts = 0;
+  for (uint8_t i = 0; i < snap.count; i++) {
+    const OrbTask &t = snap.tasks[i];
+    if (!t.done || isLocalDone(t.id)) continue;
+    for (uint8_t k = 0; k < prevOpenN; k++) {
+      if (strcmp(prevOpen[k], t.id) != 0) continue;
+      if (!ghosts) strlcpy(ui.ghostTitle, t.title, sizeof(ui.ghostTitle));
+      if (ghosts < 6) strlcpy(ui.ghostIds[ghosts++], t.id, 16);
+      break;
+    }
+  }
+  if (ghosts) {
+    ui.ghostN = ghosts;
+    ui.ghostAt = millis() ? millis() : 1;
+    Serial.printf("done elsewhere: %s%s\n", ui.ghostTitle, ghosts > 1 ? " and more" : "");
+  }
   // Inbox zero is Today cleared. The last open task done, on this orb or
   // on the phone, plays the app's day-cleared arc, at most once a day.
   if (snap.fetchedMs) {
@@ -290,7 +324,7 @@ void loop() {
   static uint32_t lastFrame = 0, wakeUntil = 0;
   if (in.touchBegan || in.aDown || in.bPressed) wakeUntil = ms + 15000;
   // Fast while a finger is down or something breathes; slow at rest.
-  const bool busy = in.touchDown || in.aDown || ui.hold > 0 || ui.completedAt || faceCelebrating(ui, ms) ||
+  const bool busy = in.touchDown || in.aDown || ui.hold > 0 || ui.completedAt || faceCelebrating(ui, ms) || faceGhosting(ui, ms) ||
                     (ui.refreshAt && ms - ui.refreshAt < 1600) || snap.reviewN;
   const uint32_t frameMs = busy ? 33 : 250;
   if (ms - lastFrame < frameMs) { delay(4); return; }
