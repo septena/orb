@@ -191,8 +191,18 @@ static int16_t firstOpen() {
   return snap.count ? 0 : -1;
 }
 
+// Names the request the Review screen is on.
+static void reviewKey(char *out, size_t cap) {
+  out[0] = 0;
+  if (ui.reviewSel < 0 || ui.reviewSel >= snap.reviewN) return;
+  const ReviewItem &r = snap.review[ui.reviewSel];
+  snprintf(out, cap, "%s:%s:%u:%d", r.t.id, r.key, r.turnSeq, r.question);
+}
+
 // The snapshot can reorder; keep the same item selected by id.
 static void takeSnapshot() {
+  char keyBefore[64];
+  reviewKey(keyBefore, sizeof(keyBefore));
   char today[16] = "", review[16] = "";
   if (ui.sel >= 0 && ui.sel < snap.count) strlcpy(today, snap.tasks[ui.sel].id, 16);
   if (ui.reviewSel >= 0 && ui.reviewSel < snap.reviewN) strlcpy(review, snap.review[ui.reviewSel].t.id, 16);
@@ -271,19 +281,19 @@ static void takeSnapshot() {
     for (uint8_t i = 0; i < snap.reviewN; i++) if (strcmp(snap.review[i].t.id, review) == 0) ui.reviewSel = i;
   if (ui.reviewSel >= snap.reviewN) ui.reviewSel = 0;
   // A pick belongs to the request it was made on. Another request in its
-  // place, or the same task asking again, starts without one.
-  static char pickKey[64] = "";
+  // place, or the same task asking again, starts without one, and a hold that
+  // was under way is dropped.
   char key[64] = "";
-  if (snap.reviewN) {
-    const ReviewItem &r = snap.review[ui.reviewSel];
-    snprintf(key, sizeof(key), "%s:%s:%u:%d", r.t.id, r.key, r.turnSeq, r.question);
-  }
-  if (strcmp(key, pickKey) != 0) {
-    strlcpy(pickKey, key, sizeof(pickKey));
-    if (ui.hold > 0 || ui.pick >= 0) Serial.println("review changed: pick dropped");
+  reviewKey(key, sizeof(key));
+  if (strcmp(key, keyBefore) != 0) {
     ui.pick = -1;
-    if (ui.view == VIEW_REVIEW) { ui.hold = 0; holdArmed = false; }
+    if (ui.view == VIEW_REVIEW) {
+      ui.hold = 0;
+      holdArmed = false;
+      if (bootSince) bootUsed = true;
+    }
   }
+}
 }
 
 // Shows what arrived, one thing at a time, only on an idle Today ring and
