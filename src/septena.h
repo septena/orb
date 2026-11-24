@@ -36,6 +36,20 @@ struct ReviewItem {
   char note[240];
 };
 
+// Something that arrived since the last good read, for the face to show once.
+// `seq` bumps per arrival; `n` is how many came together.
+struct ReviewArrival {
+  uint32_t seq;
+  uint8_t n;
+  char id[16];         // the newest; it is in Snapshot.review
+};
+struct AddedArrival {
+  uint32_t seq;
+  uint8_t n;
+  char title[112];     // the newest
+  char who[28];        // the agent that added them all, empty = you or mixed
+};
+
 // One day of the week ahead (tomorrow and the six days after).
 struct WeekDay {
   char date[11];       // YYYY-MM-DD
@@ -49,10 +63,13 @@ struct Snapshot {
   NetState state = NET_CONNECTING;
   OrbTask tasks[MAX_TASKS];
   uint8_t count = 0;          // open + done, in the day's fixed slot order
+  bool doneKnown = false;     // today's completed list has been read at least once
   uint16_t openTotal = 0;     // open tasks on Today per the server
   uint8_t reviewCount = 0;
   ReviewItem review[MAX_REVIEW];   // the Review list, newest first
   uint8_t reviewN = 0;
+  ReviewArrival reviewNew = {};
+  AddedArrival addedNew = {};
   WeekDay week[7];
   bool weekValid = false;
   char today[11] = "";        // YYYY-MM-DD in the user's zone, from the server

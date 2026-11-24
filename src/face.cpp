@@ -80,20 +80,35 @@ void faceBegin() {
 
 // ---------------- Layout ----------------
 
-// Equal slots with equal gaps, starting at the top.
+// How wide each slot is, 0..1, while one opens. Only drawTodayRing sets it;
+// touch always uses the equal slots.
+static float slotW[MAX_TASKS];
+static bool slotsMoving = false;
+
+// Equal slots with equal gaps, starting at the top. A slot that is opening
+// takes its share as it grows and the others make room.
 static void layout(uint8_t n, float *a0, float *a1) {
   if (!n) return;
   const float gap = n > 24 ? 0.004f : 0.008f;
-  const float span = 1.0f / n - gap;
+  float total = n;
+  if (slotsMoving) {
+    total = 0;
+    for (uint8_t i = 0; i < n; i++) total += slotW[i];
+    if (total <= 0) total = 1;
+  }
+  float at = 0;
   for (uint8_t i = 0; i < n; i++) {
-    a0[i] = i * (1.0f / n) + gap / 2;
-    a1[i] = a0[i] + span;
+    const float w = slotsMoving ? slotW[i] : 1;
+    const float turn = w / total, g = gap * w;
+    a0[i] = at + g / 2;
+    a1[i] = at + turn - g / 2;
+    at += turn;
   }
 }
 
 static void buildSegments(uint8_t n) {
-  if (segSeq == n) return;
-  segSeq = n;
+  if (segSeq == n && !slotsMoving) return;
+  segSeq = slotsMoving ? 0xFFFFFFFF : n;
   memset(segAt, -1, sizeof(segAt));
   float a0[MAX_TASKS], a1[MAX_TASKS];
   layout(n, a0, a1);
@@ -309,10 +324,45 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
   }
 }
 
-static void drawTodayRing(const Snapshot &s, int16_t sel, float progress, uint32_t ms) {
+static const uint32_t GROW_MS = 700, FILL_MS = 450;
+
+static bool among(const char (*ids)[16], uint8_t n, const char *id) {
+  for (uint8_t i = 0; i < n; i++) if (strcmp(ids[i], id) == 0) return true;
+  return false;
+}
+
+static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, float progress, uint32_t ms) {
   static SegStyle st[MAX_TASKS];
-  for (uint8_t i = 0; i < s.count; i++) st[i] = styleOf(s, s.tasks[i]);
+  const bool growing = ui.growAt && ms - ui.growAt < GROW_MS;
+  const bool filling = ui.fillAt && ms - ui.fillAt < FILL_MS;
+  const float g = growing ? easeInOut((float)(ms - ui.growAt) / GROW_MS) : 1;
+  const float f = filling ? easeInOut((float)(ms - ui.fillAt) / FILL_MS) : 1;
+  for (uint8_t i = 0; i < s.count; i++) {
+    const OrbTask &t = s.tasks[i];
+    st[i] = styleOf(s, t);
+    if (filling && t.done && among(ui.fillIds, ui.fillN, t.id)) {
+      st[i].hollow = true;      // the box fills from the inner edge out
+      st[i].fill = f;
+    }
+    slotW[i] = growing && among(ui.growIds, ui.growN, t.id) ? g : 1;
+  }
+  slotsMoving = growing;
   drawRing(st, s.count, sel, progress, s.accent, ms);
+  slotsMoving = false;
+}
+
+// A hand-off arrives: one thin circle opens across the ring and fades, the
+// app's ripple.
+static void drawRipple(const UiState &ui, uint32_t ms) {
+  const float p = (float)(ms - ui.cardAt) / 1100.0f;
+  if (!ui.cardAt || p >= 1 || !px) return;
+  const float ease = 1 - (1 - p) * (1 - p);
+  const float rad = BAND_IN + ease * (BAND_OUT - BAND_IN);
+  uint16_t *fb = gfx->fb();
+  for (uint32_t k = 0; k < pxCount; k++) {
+    const float al = fminf(1, 2.5f - fabsf(px[k].r16 / 16.0f - rad)) * (1 - p);
+    if (al > 0) fb[px[k].idx] = blend565(fb[px[k].idx], INK, (uint8_t)(al * 255));
+  }
 }
 
 // Four dots at the bottom: which screen this is.
@@ -399,23 +449,71 @@ static void drawGhostPulse(const Snapshot &s, const UiState &ui, uint32_t ms) {
     }
 }
 
-// The middle while a ghost check shows: the task that was just done.
-static void drawGhostText(const Snapshot &s, const UiState &ui) {
-  txtCenter(inter_small, "JUST DONE", CX, CY - 60, s.accent, 2);
-  txtWrappedFn(inter_title, ui.ghostTitle, innerChord, CY - 8, 36, INK, 3);
-  if (ui.ghostN > 1) {
+bool faceAdding(const UiState &ui, uint32_t ms) {
+  return ui.addAt && ms - ui.addAt < GHOST_MS;
+}
+
+// The middle for a moment: something happened on another device.
+static void drawMoment(const Snapshot &s, const char *label, const char *title, uint8_t n) {
+  txtCenter(inter_small, label, CX, CY - 60, s.accent, 2);
+  txtWrappedFn(inter_title, title, innerChord, CY - 8, 36, INK, 3);
+  if (n > 1) {
     char more[24];
-    snprintf(more, sizeof(more), "and %u more", ui.ghostN - 1);
+    snprintf(more, sizeof(more), "and %u more", n - 1);
     txtCenter(inter_body, more, CX, CY + 106, MUTED);
   }
 }
 
+// How many hand-offs wait, anywhere, less the ones just accepted here.
+static uint8_t reviewsWaiting(const Snapshot &s) {
+  uint8_t n = s.reviewCount;
+  for (uint8_t i = 0; i < s.reviewN; i++) if (s.review[i].t.done && n) n--;
+  return n;
+}
+
+static const ReviewItem *cardItem(const Snapshot &s, const UiState &ui) {
+  if (!ui.cardAt) return nullptr;
+  for (uint8_t i = 0; i < s.reviewN; i++) if (strcmp(s.review[i].t.id, ui.cardId) == 0) return &s.review[i];
+  return nullptr;
+}
+
+static void drawItem(const Snapshot &s, const char *label, const OrbTask &t, const char *note,
+                     const char *holdHint, const char *doneHint, float hold);
+
 static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
-  drawTodayRing(s, -1, -1, ms);
+  if (const ReviewItem *r = cardItem(s, ui)) {
+    drawTodayRing(s, ui, -1, !r->t.done && ui.hold > 0 ? ui.hold : -1, ms);
+    drawRipple(ui, ms);
+    drawItem(s, "REVIEW REQUESTED", r->t, r->note[0] ? r->note : "Ready for review", "Hold to accept",
+             "Accepted", ui.hold);
+    if (ui.cardN > 1 && !r->t.done) {
+      char more[24];
+      snprintf(more, sizeof(more), "and %u more", ui.cardN - 1);
+      txtCenter(inter_small, more, CX, CY + 140, FAINT, 1);
+    }
+    return;
+  }
+  drawTodayRing(s, ui, -1, -1, ms);
   if (faceGhosting(ui, ms)) {
-    drawGhostText(s, ui);
+    drawMoment(s, "JUST DONE", ui.ghostTitle, ui.ghostN);
     drawGhostPulse(s, ui, ms);
     return;
+  }
+  if (faceAdding(ui, ms)) {
+    char label[48] = "ADDED";
+    if (ui.addWho[0]) {
+      char who[28];
+      upper(ui.addWho, who, sizeof(who));
+      snprintf(label, sizeof(label), "ADDED BY %s", who);
+    }
+    drawMoment(s, label, ui.addTitle, ui.addN);
+    return;
+  }
+  // What waits for the user has its own line, whatever else is due.
+  if (const uint8_t wait = s.fetchedMs ? reviewsWaiting(s) : 0) {
+    char need[24];
+    snprintf(need, sizeof(need), "%u to review", wait);
+    txtCenter(inter_body, need, CX, CY - 132, INK);
   }
   char clock[8];
   clockText(clock, sizeof(clock));
@@ -425,13 +523,12 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
     drawStatusLine(s, ui, ms);
     return;
   }
-  uint8_t open = 0, stuck = 0, review = 0, overdue = 0, due = 0;
+  uint8_t open = 0, stuck = 0, overdue = 0, due = 0;
   for (uint8_t i = 0; i < s.count; i++) {
     const OrbTask &t = s.tasks[i];
     if (t.done) continue;
     open++;
     if (t.days >= 7) stuck++;
-    if (t.review) review++;
     const Mark m = markOf(s, t);
     if (m == MARK_OVERDUE) overdue++;
     if (m == MARK_DUE) due++;
@@ -445,7 +542,9 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   snprintf(num, sizeof(num), "%u", open);
   txtCenter(inter_big, num, CX, CY + 26, INK);
   char sub[40];
-  snprintf(sub, sizeof(sub), "of %u", s.count);
+  // Without the done list the total would be wrong, so it waits.
+  if (s.doneKnown) snprintf(sub, sizeof(sub), "of %u", s.count);
+  else strlcpy(sub, "left", sizeof(sub));
   txtCenter(inter_title, sub, CX, CY + 64, MUTED);
   txtCenter(inter_title, "today", CX, CY + 96, MUTED);
   // One line of what needs attention, most urgent first.
@@ -454,7 +553,6 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (overdue && due) { snprintf(note, sizeof(note), "%u overdue, %u due today", overdue, due); col = OVERDUE; }
   else if (overdue) { snprintf(note, sizeof(note), "%u overdue", overdue); col = OVERDUE; }
   else if (due) { snprintf(note, sizeof(note), "%u due today", due); col = DUE_TODAY; }
-  else if (review) { snprintf(note, sizeof(note), "%u to review", review); col = INK; }
   else if (stuck) { snprintf(note, sizeof(note), "%u stuck 7+ days", stuck); col = STUCK; }
   if (note[0]) txtCenter(inter_body, note, CX, CY + 128, col);
   drawStatusLine(s, ui, ms);
@@ -471,7 +569,7 @@ static void shortDate(const char *ymd, char *out, size_t cap) {
 
 static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
   const OrbTask &t = s.tasks[ui.sel];
-  drawTodayRing(s, ui.sel, t.done ? -1 : ui.hold, ms);
+  drawTodayRing(s, ui, ui.sel, t.done ? -1 : ui.hold, ms);
 
   char label[64];
   upper(t.inbox ? "Inbox" : t.area, label, sizeof(label));
@@ -699,6 +797,34 @@ static void drawBoot(const char *status, const char *foot) {
   if (foot && foot[0]) txtCenter(inter_small, foot, CX, CY + ICON_SIZE / 2 + 32, FAINT, 1);
 }
 
+bool faceMoving(const UiState &ui, uint32_t ms) {
+  return faceCelebrating(ui, ms) || faceGhosting(ui, ms) || faceAdding(ui, ms) || faceCard(ui) ||
+         (ui.growAt && ms - ui.growAt < GROW_MS + 100) || (ui.fillAt && ms - ui.fillAt < FILL_MS + 100);
+}
+
+// The middle fades in when it changes to something else, so nothing cuts. The
+// ring never fades: it is the same ring.
+static const uint32_t SOFT_MS = 180;
+static void softenMiddle(const UiState &ui, uint32_t ms) {
+  const uint8_t kind = ui.view != VIEW_TODAY ? 1 + ui.view
+                       : faceCard(ui)        ? 10
+                       : ui.sel >= 0         ? 11
+                       : faceGhosting(ui, ms) ? 12
+                       : faceAdding(ui, ms)   ? 13 : 0;
+  static uint8_t last = 0;
+  static uint32_t at = 0;
+  if (kind != last) { last = kind; at = ms ? ms : 1; }
+  if (!at || ms - at >= SOFT_MS) return;
+  const uint8_t keep = (uint8_t)(255 * (ms - at) / SOFT_MS);
+  uint16_t *fb = gfx->fb();
+  const int16_t r = (int16_t)PROG_IN - 4;
+  for (int16_t y = CY - r; y <= CY + r; y++) {
+    const int16_t half = (int16_t)sqrtf((float)r * r - (y - CY) * (y - CY));
+    uint16_t *row = fb + (uint32_t)y * SCR_W;
+    for (int16_t x = CX - half; x <= CX + half; x++) if (row[x]) row[x] = blend565(BLACK, row[x], keep);
+  }
+}
+
 void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
   gfx->clear(BLACK);
   switch (s.state) {
@@ -730,5 +856,6 @@ void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
       else drawHome(s, ui, ms);
       drawArcFlourish(s, ui, ms);
   }
+  softenMiddle(ui, ms);
   drawPager(ui.view);
 }

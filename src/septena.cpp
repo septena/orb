@@ -42,6 +42,7 @@ static WiFiMulti *wifiMulti = nullptr;
 static uint8_t knownCount = 0;
 static volatile bool refreshAsked = false;
 static volatile bool setupToggle = false;
+static bool refreshSoon = false;   // part of a refresh failed: try again soon
 static bool everConnected = false;
 
 // Tasks completed on this orb today. The server drops a completed task from
@@ -134,12 +135,45 @@ void netComplete(const char *id) {
 
 // ---------------- HTTP ----------------
 
-// One request. Returns the HTTP status, or a negative number when the request
-// never got an answer (-1) or the answer did not parse (-2).
-static int api(const char *method, const String &path, const String &body, bool auth,
-               JsonDocument *out, JsonDocument *filter = nullptr) {
-  HTTPClient http;
-  http.useHTTP10(true);   // no chunked encoding, so the body can be parsed as a stream
+// The whole body goes to PSRAM first and is parsed from there. Parsing straight
+// from the TLS stream cut responses short (IncompleteInput, seen on Today and
+// Completed), and one cut response left the ring without its done tasks.
+class BodyBuffer : public Stream {
+ public:
+  ~BodyBuffer() { heap_caps_free(data); }
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t *b, size_t n) override {
+    if (len + n + 1 > cap) {
+      size_t want = cap ? cap * 2 : 16384;
+      while (want < len + n + 1) want *= 2;
+      if (want > MAX_BODY) return 0;
+      char *p = (char *)heap_caps_realloc(data, want, MALLOC_CAP_SPIRAM);
+      if (!p) return 0;
+      data = p;
+      cap = want;
+    }
+    memcpy(data + len, b, n);
+    len += n;
+    data[len] = 0;
+    return n;
+  }
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  char *data = nullptr;
+  size_t len = 0, cap = 0;
+
+ private:
+  static const size_t MAX_BODY = 1024 * 1024;
+};
+
+// One request on a kept-alive connection, so a refresh pays for one TLS
+// handshake and not four. Returns the HTTP status, or a negative number when
+// the request never got an answer (-1) or the answer was cut (-2).
+static int apiOnce(const char *method, const String &path, const String &body, bool auth,
+                   JsonDocument *out, JsonDocument *filter) {
+  static HTTPClient http;
+  http.setReuse(true);
   http.setTimeout(15000);
   if (!http.begin(tls, SEPTENA_HOST, 443, path, true)) return -1;
   http.addHeader("X-Septena-Client", SEPTENA_CLIENT);
@@ -147,17 +181,43 @@ static int api(const char *method, const String &path, const String &body, bool 
   if (body.length()) http.addHeader("Content-Type", "application/json");
   if (auth) http.addHeader("Authorization", "Bearer " + accessToken);
   int code = http.sendRequest(method, (uint8_t *)body.c_str(), body.length());
-  if (code > 0 && out) {
-    DeserializationError e = filter
-        ? deserializeJson(*out, http.getStream(), DeserializationOption::Filter(*filter))
-        : deserializeJson(*out, http.getStream());
-    if (e && code >= 200 && code < 300) {
-      Serial.printf("json: %s\n", e.c_str());
-      code = -2;
+  if (code > 0) {
+    BodyBuffer buf;
+    const int expect = http.getSize();
+    const int got = http.writeToStream(&buf);   // always: the next request needs it drained
+    if (got < 0 || (expect > 0 && (size_t)expect != buf.len)) {
+      Serial.printf("http %s: body %d, expected %d, kept %u\n", path.c_str(), got, expect, (unsigned)buf.len);
+      if (code >= 200 && code < 300 && out) code = -2;
+      tls.stop();
+    } else if (out && buf.len) {
+      DeserializationError e = filter
+          ? deserializeJson(*out, (const char *)buf.data, buf.len, DeserializationOption::Filter(*filter))
+          : deserializeJson(*out, (const char *)buf.data, buf.len);
+      if (e && code >= 200 && code < 300) {
+        Serial.printf("json %s: %s, %u bytes\n", path.c_str(), e.c_str(), (unsigned)buf.len);
+        code = -2;
+        tls.stop();
+      }
     }
   }
-  if (code < 0) Serial.printf("http %s %s: %d\n", method, path.c_str(), code);
   http.end();
+  return code;
+}
+
+static int api(const char *method, const String &path, const String &body, bool auth,
+               JsonDocument *out, JsonDocument *filter = nullptr) {
+  int code = apiOnce(method, path, body, auth, out, filter);
+  // The server may have closed an idle kept-alive connection, or the answer
+  // was cut. Once more on a new one. A refresh rotates its token, so it is
+  // repeated only when it never reached an answer.
+  const bool rotates = path == "/v1/auth/refresh";
+  if (code < 0 && !(rotates && code == -2)) {
+    Serial.printf("http %s %s: %d, again\n", method, path.c_str(), code);
+    tls.stop();
+    if (out) out->clear();
+    code = apiOnce(method, path, body, auth, out, filter);
+    if (code < 0) Serial.printf("http %s %s: %d\n", method, path.c_str(), code);
+  }
   return code;
 }
 
@@ -347,6 +407,96 @@ static void fillDone(OrbTask &t, JsonObject o) {
   t.done = true;
 }
 
+// ---------------- Arrivals ----------------
+//
+// The first good read after a start is the baseline and announces nothing.
+// A failed read changes nothing. See docs/ROADMAP.md.
+
+// A hand-off is new when its task was not in Review on the last good read, or
+// when the agent handed it over again since (a new reviewAt).
+static void noteReviews(JsonArray list) {
+  static const uint8_t MAX_SEEN = 50;
+  static char ids[MAX_SEEN][16], ats[MAX_SEEN][28];
+  static uint8_t n = 0;
+  static bool baseline = false;
+  static char nextIds[MAX_SEEN][16], nextAts[MAX_SEEN][28];
+  uint8_t nextN = 0, fresh = 0;
+  char newest[16] = "";
+  for (JsonObject o : list) {
+    if (nextN >= MAX_SEEN) break;
+    const char *id = o["id"] | "", *at = o["reviewAt"] | "";
+    int16_t was = -1;
+    for (uint8_t i = 0; i < n; i++) if (strcmp(ids[i], id) == 0) { was = i; break; }
+    const bool again = was >= 0 && at[0] && ats[was][0] && strcmp(ats[was], at) != 0;
+    if (baseline && (was < 0 || again)) {
+      if (!fresh) strlcpy(newest, id, sizeof(newest));
+      fresh++;
+    }
+    strlcpy(nextIds[nextN], id, 16);
+    strlcpy(nextAts[nextN], at, 28);
+    nextN++;
+  }
+  memcpy(ids, nextIds, sizeof(ids));
+  memcpy(ats, nextAts, sizeof(ats));
+  n = nextN;
+  baseline = true;
+  if (!fresh) return;
+  board.reviewNew.seq++;
+  board.reviewNew.n = fresh;
+  strlcpy(board.reviewNew.id, newest, sizeof(board.reviewNew.id));
+  Serial.printf("arrived: %u in review\n", fresh);
+}
+
+// The added view lists what was created in the last 24 hours, by the user on
+// another device or by an agent. Ids already announced are remembered, so a
+// task that leaves the view and comes back (completed, reopened) is not new.
+static void fetchAdded() {
+  static const uint8_t MAX_SEEN = 200;
+  static char (*seen)[16] = nullptr;
+  static uint8_t seenN = 0, seenAt = 0;
+  static bool baseline = false;
+  if (!seen) seen = (char (*)[16])heap_caps_calloc(MAX_SEEN, 16, MALLOC_CAP_SPIRAM);
+  if (!seen) return;
+
+  JsonDocument filter;
+  JsonObject f = filter["tasks"].add<JsonObject>();
+  for (const char *k : {"id", "title", "addedBy", "agentName"}) f[k] = true;
+  JsonDocument d(&psram);
+  const int code = authed("GET", "/v1/tasks?view=added", "", &d, &filter);
+  if (code != 200) return;   // also a backend that has no such view yet
+
+  uint8_t fresh = 0;
+  bool oneAgent = true;
+  char title[112] = "", who[28] = "";
+  for (JsonObject o : d["tasks"].as<JsonArray>()) {
+    const char *id = o["id"] | "";
+    bool known = false;
+    for (uint8_t i = 0; i < seenN; i++) if (strcmp(seen[i], id) == 0) { known = true; break; }
+    if (known) continue;
+    strlcpy(seen[seenAt], id, 16);   // overwrites the oldest when full
+    seenAt = (seenAt + 1) % MAX_SEEN;
+    if (seenN < MAX_SEEN) seenN++;
+    if (!baseline) continue;
+    const bool agent = strcmp(o["addedBy"] | "", "agent") == 0;
+    const char *name = agent ? (o["agentName"] | "Claude") : "";
+    if (!fresh) {
+      strlcpy(title, o["title"] | "", sizeof(title));
+      strlcpy(who, name, sizeof(who));
+    } else if (strncmp(who, name, sizeof(who) - 1) != 0) oneAgent = false;
+    fresh++;
+  }
+  baseline = true;
+  if (!fresh) return;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  board.addedNew.seq++;
+  board.addedNew.n = fresh;
+  strlcpy(board.addedNew.title, title, sizeof(board.addedNew.title));
+  strlcpy(board.addedNew.who, oneAgent ? who : "", sizeof(board.addedNew.who));
+  lockedBump();
+  xSemaphoreGive(lock);
+  Serial.printf("arrived: %u added by %s\n", fresh, who[0] ? who : "you");
+}
+
 static bool fetchToday() {
   JsonDocument filter;
   filter["today"] = true;
@@ -363,7 +513,7 @@ static bool fetchToday() {
 
   JsonDocument rfilter;
   JsonObject rf = rfilter["tasks"].add<JsonObject>();
-  for (const char *k : {"id", "title", "area", "inbox", "deadline", "starred", "reviewNote"}) rf[k] = true;
+  for (const char *k : {"id", "title", "area", "inbox", "deadline", "starred", "reviewNote", "reviewAt"}) rf[k] = true;
   JsonDocument review(&psram);
   code = authed("GET", "/v1/tasks?view=review&limit=50", "", &review, &rfilter);
   const bool reviewOk = code == 200;
@@ -381,7 +531,9 @@ static bool fetchToday() {
   // filled slots until the next fetch (seen: a truncated response).
   static OrbTask serverDone[MAX_TASKS];
   static uint8_t serverDoneN = 0;
+  static char serverDoneDay[11] = "";
   if (completedOk) {
+    strlcpy(serverDoneDay, day, sizeof(serverDoneDay));
     serverDoneN = 0;
     for (JsonObject o : completed["tasks"].as<JsonArray>()) {
       const char *at = o["completedAt"] | "";
@@ -430,6 +582,7 @@ static bool fetchToday() {
   memcpy(board.tasks, fresh, sizeof(OrbTask) * n);
   board.count = n;
   board.openTotal = today["total"] | openN;
+  board.doneKnown = strcmp(serverDoneDay, day) == 0;
   board.reviewCount = reviewOk ? review["tasks"].as<JsonArray>().size() : board.reviewCount;
   if (reviewOk) {
     // Keep accepts still in flight marked, so the slot stays filled.
@@ -446,6 +599,7 @@ static bool fetchToday() {
       strlcpy(ri.note, r["reviewNote"] | "", sizeof(ri.note));
       for (uint8_t k = 0; k < acceptedN; k++) if (strcmp(accepted[k], ri.t.id) == 0) ri.t.done = true;
     }
+    noteReviews(review["tasks"].as<JsonArray>());
   }
   const char *accent = today["accent"]["dark"] | "";
   if (strlen(accent) == 7 && accent[0] == '#') {
@@ -458,6 +612,7 @@ static bool fetchToday() {
   board.state = NET_READY;
   lockedBump();
   xSemaphoreGive(lock);
+  if (!completedOk) refreshSoon = true;
   Serial.printf("today %s: %u open, %u done (%u from server), %u in review, accent %s\n", day,
                 openN, doneN, serverDoneN, board.reviewCount, accent[0] ? accent : "none");
   return true;
@@ -699,11 +854,13 @@ static void netTask(void *) {
       lockedBump();
       xSemaphoreGive(lock);
       const bool ok = fetchToday();
+      if (ok) fetchAdded();
       xSemaphoreTake(lock, portMAX_DELAY);
       board.fetching = false;
       lockedBump();
       xSemaphoreGive(lock);
-      nextFetch = millis() + (ok ? FETCH_EVERY_MS : FETCH_RETRY_MS);
+      nextFetch = millis() + (ok && !refreshSoon ? FETCH_EVERY_MS : FETCH_RETRY_MS);
+      refreshSoon = false;
     }
     static uint32_t nextExtras = 0;
     if (board.fetchedMs && (extrasAsked || (int32_t)(millis() - nextExtras) >= 0)) {

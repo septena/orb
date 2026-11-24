@@ -24,6 +24,23 @@ struct UiState {
   uint8_t ghostN = 0;
   char ghostTitle[112] = "";
   uint32_t ghostAt = 0;
+  // A task created on another device or by an agent: named for a moment.
+  char addTitle[112] = "";
+  char addWho[28] = "";        // the agent, empty = you
+  uint8_t addN = 0;
+  uint32_t addAt = 0;
+  // A hand-off that just arrived: a card over the ring. cardAt 0 = none.
+  char cardId[16] = "";
+  uint8_t cardN = 0;
+  uint32_t cardAt = 0;
+  uint32_t cardDoneAt = 0;     // accepted from the card
+  // Slots that are opening (a task came onto Today) or filling (done).
+  char growIds[6][16] = {};
+  uint8_t growN = 0;
+  uint32_t growAt = 0;
+  char fillIds[6][16] = {};
+  uint8_t fillN = 0;
+  uint32_t fillAt = 0;
 };
 
 void faceBegin();
@@ -38,5 +55,10 @@ int16_t faceSegmentAt(uint8_t n, int16_t x, int16_t y);
 // How long the ghost check shows (the Mac list's KitMotion.settleDelay).
 static const uint32_t GHOST_MS = 2500;
 bool faceGhosting(const UiState &ui, uint32_t ms);
+bool faceAdding(const UiState &ui, uint32_t ms);
+// True while a card is up.
+static inline bool faceCard(const UiState &ui) { return ui.cardAt != 0; }
+// True while anything on screen is moving.
+bool faceMoving(const UiState &ui, uint32_t ms);
 // True while the day-cleared flourish plays.
 bool faceCelebrating(const UiState &ui, uint32_t ms);

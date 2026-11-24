@@ -85,6 +85,11 @@ static int16_t &selection() {
 
 // The task a hold acts on, or nullptr.
 static const OrbTask *holdTarget() {
+  if (faceCard(ui)) {
+    for (uint8_t i = 0; i < snap.reviewN; i++)
+      if (strcmp(snap.review[i].t.id, ui.cardId) == 0) return &snap.review[i].t;
+    return nullptr;
+  }
   switch (ui.view) {
     case VIEW_REVIEW:
       return ui.reviewSel >= 0 && ui.reviewSel < snap.reviewN ? &snap.review[ui.reviewSel].t : nullptr;
@@ -105,6 +110,26 @@ static bool isLocalDone(const char *id) {
   return false;
 }
 
+// Arrivals that have not been shown yet.
+static uint8_t reviewWaiting = 0;       // hand-offs
+static uint32_t addedWaiting = 0;       // millis() of the last new task, 0 = none
+static const uint32_t CARD_MS = 8000;
+static const uint32_t CARD_GUARD_MS = 1000;   // the card takes no touch before this
+static const uint32_t CARD_DONE_MS = 1200;
+static const uint32_t IDLE_MS = 1500;
+static const uint32_t ADDED_STALE_MS = 5 * 60 * 1000;
+
+static int16_t cardIndex() {
+  for (uint8_t i = 0; i < snap.reviewN; i++) if (strcmp(snap.review[i].t.id, ui.cardId) == 0) return i;
+  return -1;
+}
+
+static void endCard() {
+  ui.cardAt = 0;
+  ui.cardDoneAt = 0;
+  ui.hold = 0;
+}
+
 static void holdDone(uint32_t ms) {
   const OrbTask *t = holdTarget();
   if (!t || t->done) return;
@@ -112,10 +137,12 @@ static void holdDone(uint32_t ms) {
   Serial.printf("hold: complete %s\n", t->title);
   netComplete(t->id);
   ui.hold = 0;
-  if (ui.view == VIEW_TODAY) ui.completedAt = ms;
+  if (faceCard(ui)) ui.cardDoneAt = ms ? ms : 1;
+  else if (ui.view == VIEW_TODAY) ui.completedAt = ms;
 }
 
 static void goToday() {
+  endCard();
   ui.view = VIEW_TODAY;
   ui.sel = -1;
   ui.hold = 0;
@@ -141,30 +168,54 @@ static void takeSnapshot() {
   if (ui.reviewSel >= 0 && ui.reviewSel < snap.reviewN) strlcpy(review, snap.review[ui.reviewSel].t.id, 16);
   static uint8_t lastOpen = 0xFF;
   static char celebratedDay[11] = "";
-  // Open ids before the new snapshot, to see which became done elsewhere.
-  static char prevOpen[MAX_TASKS][16];
-  static uint8_t prevOpenN = 0;
-  prevOpenN = 0;
-  if (snap.fetchedMs)
-    for (uint8_t i = 0; i < snap.count; i++)
-      if (!snap.tasks[i].done) strlcpy(prevOpen[prevOpenN++], snap.tasks[i].id, 16);
+  // Today before the new snapshot, to see what became done or came in.
+  static char prevIds[MAX_TASKS][16];
+  static bool prevDone[MAX_TASKS];
+  static uint8_t prevN = 0;
+  char prevDay[11];
+  const bool hadToday = snap.fetchedMs != 0;
+  strlcpy(prevDay, snap.today, sizeof(prevDay));
+  prevN = 0;
+  if (hadToday)
+    for (uint8_t i = 0; i < snap.count; i++, prevN++) {
+      strlcpy(prevIds[prevN], snap.tasks[i].id, 16);
+      prevDone[prevN] = snap.tasks[i].done;
+    }
   if (!netSnapshot(&snap, snapSeq)) return;
   snapSeq = snap.seq;
-  uint8_t ghosts = 0;
-  for (uint8_t i = 0; i < snap.count; i++) {
-    const OrbTask &t = snap.tasks[i];
-    if (!t.done || isLocalDone(t.id)) continue;
-    for (uint8_t k = 0; k < prevOpenN; k++) {
-      if (strcmp(prevOpen[k], t.id) != 0) continue;
+  const uint32_t now = millis() ? millis() : 1;
+  uint8_t ghosts = 0, fills = 0, grows = 0;
+  if (hadToday && strcmp(prevDay, snap.today) == 0)
+    for (uint8_t i = 0; i < snap.count; i++) {
+      const OrbTask &t = snap.tasks[i];
+      int16_t was = -1;
+      for (uint8_t k = 0; k < prevN; k++) if (strcmp(prevIds[k], t.id) == 0) { was = k; break; }
+      if (was < 0) {
+        if (!t.done && grows < 6) strlcpy(ui.growIds[grows++], t.id, 16);
+        continue;
+      }
+      if (!t.done || prevDone[was]) continue;
+      if (fills < 6) strlcpy(ui.fillIds[fills++], t.id, 16);
+      if (isLocalDone(t.id)) continue;
       if (!ghosts) strlcpy(ui.ghostTitle, t.title, sizeof(ui.ghostTitle));
       if (ghosts < 6) strlcpy(ui.ghostIds[ghosts++], t.id, 16);
-      break;
     }
-  }
+  if (fills) { ui.fillN = fills; ui.fillAt = now; }
+  if (grows) { ui.growN = grows; ui.growAt = now; }
   if (ghosts) {
     ui.ghostN = ghosts;
-    ui.ghostAt = millis() ? millis() : 1;
+    ui.ghostAt = now;
     Serial.printf("done elsewhere: %s%s\n", ui.ghostTitle, ghosts > 1 ? " and more" : "");
+  }
+  // Arrivals wait here until the ring is idle (showArrivals).
+  static uint32_t reviewSeen = 0, addedSeen = 0;
+  if (snap.reviewNew.seq != reviewSeen) {
+    reviewSeen = snap.reviewNew.seq;
+    reviewWaiting = snap.reviewNew.n;
+  }
+  if (snap.addedNew.seq != addedSeen) {
+    addedSeen = snap.addedNew.seq;
+    addedWaiting = now;
   }
   // Inbox zero is Today cleared. The last open task done, on this orb or
   // on the phone, plays the app's day-cleared arc, at most once a day.
@@ -189,12 +240,57 @@ static void takeSnapshot() {
   if (ui.reviewSel >= snap.reviewN) ui.reviewSel = 0;
 }
 
+// Shows what arrived, one thing at a time, only on an idle Today ring and
+// never at night: then the ring and the count say it.
+static void showArrivals(uint32_t ms, bool touching, bool night) {
+  if (faceCard(ui)) {
+    const int16_t i = cardIndex();
+    const bool over = ui.cardDoneAt ? ms - ui.cardDoneAt > CARD_DONE_MS
+                                    : ms - ui.cardAt > CARD_MS && !touching && ui.hold <= 0;
+    if (i < 0 || over) endCard();   // i < 0: accepted or sent back elsewhere
+    return;
+  }
+  if (night) { reviewWaiting = 0; addedWaiting = 0; return; }
+  if (addedWaiting && ms - addedWaiting > ADDED_STALE_MS) addedWaiting = 0;
+  const bool idle = (snap.state == NET_READY || snap.state == NET_OFFLINE) && ui.view == VIEW_TODAY &&
+                    ui.sel < 0 && !touching && ms - lastTouchMs > IDLE_MS &&
+                    !faceGhosting(ui, ms) && !faceAdding(ui, ms) && !faceCelebrating(ui, ms);
+  if (!idle) return;
+  if (reviewWaiting) {
+    strlcpy(ui.cardId, snap.reviewNew.id, sizeof(ui.cardId));
+    ui.cardN = reviewWaiting;
+    reviewWaiting = 0;
+    const int16_t i = cardIndex();
+    if (i < 0 || snap.review[i].t.done) return;
+    ui.cardAt = ms ? ms : 1;
+    ui.cardDoneAt = 0;
+    ui.hold = 0;
+    Serial.printf("card: %s\n", snap.review[i].t.title);
+  } else if (addedWaiting) {
+    addedWaiting = 0;
+    strlcpy(ui.addTitle, snap.addedNew.title, sizeof(ui.addTitle));
+    strlcpy(ui.addWho, snap.addedNew.who, sizeof(ui.addWho));
+    ui.addN = snap.addedNew.n;
+    ui.addAt = ms ? ms : 1;
+  }
+}
+
+// The card opens its task on the Review screen.
+static void openCard() {
+  const int16_t i = cardIndex();
+  endCard();
+  if (i < 0) return;
+  ui.view = VIEW_REVIEW;
+  ui.reviewSel = i;
+  holdArmed = false;
+}
+
 // ---------------- Buttons ----------------
 
 static bool handleButtons(const InputFrame &in, uint32_t ms) {
   if (in.aDown && !bootSince) {
     bootSince = ms ? ms : 1;
-    bootUsed = false;
+    bootUsed = faceCard(ui) && ms - ui.cardAt < CARD_GUARD_MS;
   }
   const uint32_t held = bootSince ? ms - bootSince : 0;
   const bool ready = snap.state == NET_READY || snap.state == NET_OFFLINE;
@@ -215,7 +311,9 @@ static bool handleButtons(const InputFrame &in, uint32_t ms) {
   if (bootSince) {   // released
     bootSince = 0;
     ui.hold = 0;
-    if (!bootUsed && held < 600 && ready) {
+    if (!bootUsed && held < 600 && ready && faceCard(ui)) {
+      openCard();
+    } else if (!bootUsed && held < 600 && ready) {
       ui.view = (View)((ui.view + 1) % VIEW_COUNT);
       if (ui.view == VIEW_TODAY) ui.sel = -1;
       Serial.printf("view: %u\n", ui.view);
@@ -224,7 +322,7 @@ static bool handleButtons(const InputFrame &in, uint32_t ms) {
     return true;
   }
   if (in.bPressed) {
-    if (ui.view != VIEW_TODAY || ui.sel >= 0) goToday();
+    if (ui.view != VIEW_TODAY || ui.sel >= 0 || faceCard(ui)) goToday();
     else { netRefreshNow(); ui.refreshAt = ms; }
     return true;
   }
@@ -242,10 +340,17 @@ static void handleInput(const InputFrame &in, uint32_t ms) {
     return;
   }
 
+  // A card that came up under a moving hand takes nothing from it.
+  if (in.touchBegan && faceCard(ui) && ms - ui.cardAt < CARD_GUARD_MS) {
+    touchUsed = true;
+    return;
+  }
+
   const uint8_t n = ringCount();
   int16_t &sel = selection();
 
   if (in.touchBegan && faceInRing(in.x, in.y) && n) {
+    endCard();
     scrubbing = true;
     scrubMoved = false;
     scrubStartSel = sel;
@@ -281,7 +386,9 @@ static void handleInput(const InputFrame &in, uint32_t ms) {
   if (in.touchEnded) {
     ui.hold = 0;
     holdArmed = false;
-    if ((in.swipeLeft || in.swipeRight) && n && (ui.view != VIEW_TODAY || ui.sel >= 0)) {
+    if (faceCard(ui)) {
+      if (in.tap && faceInCenter(in.x, in.y) && !ui.cardDoneAt) openCard();
+    } else if ((in.swipeLeft || in.swipeRight) && n && (ui.view != VIEW_TODAY || ui.sel >= 0)) {
       select((int16_t)((sel + (in.swipeLeft ? 1 : n - 1)) % n));
     } else if (in.tap && faceInCenter(in.x, in.y) && ui.view == VIEW_TODAY && ui.sel < 0) {
       select(firstOpen());
@@ -315,6 +422,8 @@ void loop() {
       ms - lastTouchMs > TASK_IDLE_MS)
     goToday();
 
+  showArrivals(ms, in.touchDown || in.aDown, brightnessFor(time(nullptr)) == BRIGHT_NIGHT);
+
   // A moment after a completion on Today, go back to the ring.
   if (ui.completedAt && ms - ui.completedAt > 900) {
     ui.completedAt = 0;
@@ -324,7 +433,7 @@ void loop() {
   static uint32_t lastFrame = 0, wakeUntil = 0;
   if (in.touchBegan || in.aDown || in.bPressed) wakeUntil = ms + 15000;
   // Fast while a finger is down or something breathes; slow at rest.
-  const bool busy = in.touchDown || in.aDown || ui.hold > 0 || ui.completedAt || faceCelebrating(ui, ms) || faceGhosting(ui, ms) ||
+  const bool busy = in.touchDown || in.aDown || ui.hold > 0 || ui.completedAt || faceMoving(ui, ms) ||
                     (ui.refreshAt && ms - ui.refreshAt < 1600) || snap.reviewN;
   const uint32_t frameMs = busy ? 33 : 250;
   if (ms - lastFrame < frameMs) { delay(4); return; }
