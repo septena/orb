@@ -34,7 +34,7 @@ static const int16_t CX = SCR_W / 2, CY = SCR_H / 2;
 static const float RING_IN = 185, RING_OUT = 215;     // the task ring
 static const float HOLLOW = 3.2f;                      // Inbox outline width
 static const float SEL_IN = 221, SEL_OUT = 226;       // selection mark
-static const float MARK_R = 175, MARK_DOT = 3.6f;     // overdue / due / starred dot
+static const float MARK_R = (RING_IN + RING_OUT) / 2, MARK_DOT = 4.5f;  // marks sit on the segment
 static const float PROG_IN = 150, PROG_OUT = 156;     // hold-to-complete
 static const float BAND_IN = PROG_IN - 2, BAND_OUT = SEL_OUT + 2;
 
@@ -239,7 +239,8 @@ static void drawRing(const Snapshot &s, const UiState &ui, bool showProgress, ui
       fb[p.idx] = blend565(fb[p.idx], c, a);
     }
   }
-  // A dot inside the ring for overdue, due today and starred.
+  // A mark on the segment itself: a star for starred, a dot for overdue or
+  // due today, in the urgency color, over a black halo so it reads on any fill.
   float a0[MAX_TASKS], a1[MAX_TASKS];
   layout(s, a0, a1);
   for (uint8_t i = 0; i < s.count; i++) {
@@ -250,15 +251,22 @@ static void drawRing(const Snapshot &s, const UiState &ui, bool showProgress, ui
     const float t = (a0[i] + a1[i]) / 2 * 2 * (float)M_PI;
     const float mx = CX + sinf(t) * MARK_R, my = CY - cosf(t) * MARK_R;
     // A starred task gets a star, in its urgency color; others a dot.
-    if (s.tasks[i].starred) { drawStar(mx, my, 7.5f, c); continue; }
-    for (int16_t y = (int16_t)(my - 5); y <= (int16_t)(my + 5); y++)
-      for (int16_t x = (int16_t)(mx - 5); x <= (int16_t)(mx + 5); x++) {
-        const float d = hypotf(x + 0.5f - mx, y + 0.5f - my);
-        const float al = MARK_DOT + 0.5f - d;
-        if (al <= 0) continue;
-        uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
-        dst = blend565(dst, c, al >= 1 ? 255 : (uint8_t)(al * 255));
-      }
+    if (s.tasks[i].starred) {
+      drawStar(mx, my, 11.5f, BLACK);
+      drawStar(mx, my, 9.0f, c);
+      continue;
+    }
+    for (uint8_t pass = 0; pass < 2; pass++) {
+      const float rad = pass ? MARK_DOT : MARK_DOT + 2.2f;
+      const uint16_t col = pass ? c : BLACK;
+      for (int16_t y = (int16_t)(my - 8); y <= (int16_t)(my + 8); y++)
+        for (int16_t x = (int16_t)(mx - 8); x <= (int16_t)(mx + 8); x++) {
+          const float al = rad + 0.5f - hypotf(x + 0.5f - mx, y + 0.5f - my);
+          if (al <= 0) continue;
+          uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
+          dst = blend565(dst, col, al >= 1 ? 255 : (uint8_t)(al * 255));
+        }
+    }
   }
 }
 
