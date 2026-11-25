@@ -2,7 +2,11 @@
 
 One milestone per step. Each step works alone and is tested on the desk before
 the next starts. The backend contract is septena
-`docs/COMPANION_DEVICES_SPEC.md` (phases CD1 to CD4).
+`docs/COMPANION_DEVICES_SPEC.md` (phases CD0 to CD4).
+
+**State on 2026-11-25.** O1, O1b, O2, O3 and the live nudge of O4 are built and
+flashed. mz has not tested them yet, so their issues stay open. CD0, CD1 and CD3
+are deployed. Not started: the limited session (CD2), O5 to O8.
 
 | Step | What | Needs | Done when |
 |---|---|---|---|
@@ -24,9 +28,9 @@ mz's desk.
 ## Rules for O1 and O2
 
 - **Arrival.** A request is new when its key was not in the previous good list.
-  The first good list after a boot shows no arrivals. Until CD1 the key is the
-  task id, so a task that is sent back and handed over again between two polls
-  is missed. CD1 fixes it.
+  The first good list after a boot shows no arrivals.
+  A review's key is the task id and its `reviewAt`. A question's key is the task
+  id and its turn number, so a second hand-off of the same task is new.
 - **Show.** If the orb is idle on the Today ring: one pulse, then a card with
   title and note for 8 seconds. If the orb is in use: only the count changes,
   and the card waits until it is idle. Several at once: one card, "and 2 more",
