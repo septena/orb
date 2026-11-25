@@ -11,6 +11,7 @@ the next starts. The backend contract is septena
 | **O1b Tasks added** | A created task opens its slot and is named, with who added it | CD0 | mz adds one on the phone and an agent adds one; both show |
 | **O2 Questions arrive** | Question and options; tap to answer; send back | CD1 | A question is answered from the desk |
 | **O3 One task now** | Pin the open task; the middle shows it | firmware only | A pin survives a restart and ends when the task is done |
+| **O3b Do** | The pin becomes Do, shared with every device: title in the middle, ring as timer (#18) | septena D1 (septena #516) | A Do started on the phone takes the orb, and a hold ends it everywhere |
 | **O4 Safe and quick** | Limited session, device list, live nudge | CD2, CD3 | A lost orb can be signed out; a change shows without the 30 s wait |
 | **O5 Body** | Turn it face down for quiet; more gestures | sensor bring-up | Quiet works and survives a reboot |
 | **O6 Voice capture** | Hold, speak, see the words, accept, Inbox | CD4, audio bring-up | A spoken task is in the Inbox and nothing was stored |
@@ -38,6 +39,13 @@ mz's desk.
 - **Night.** From 23:00 to 07:00 only the count changes.
 - **Failure.** A failed fetch keeps the last good list and announces nothing.
   An accept that fails says so and leaves the request there.
+
+## Rules for O3b: Do
+
+septena ADR 0041 and `docs/DO_SPEC.md` §7.1 decide this (mz, 2026-11-25). They
+reverse two earlier defaults: the pin was on the orb only, and it had no timer.
+Until O3b ships, the pin works as before. During a Do a hand-off or question
+changes only the count, and nothing that is added or done shows a card.
 
 ## Rules for O1b: tasks added
 
@@ -76,8 +84,6 @@ Read from the vendor schematic and example, not from a running board:
 
 | Question | Default |
 |---|---|
-| Is the pin in O3 on the orb only, or synced? | Orb only |
-| Does the pin have a timer? | No |
 | What does "needs you" count, also Inbox? | No. Reviews and questions |
 | Does it make a sound? | No |
 | How long is the card shown? | 8 seconds |
