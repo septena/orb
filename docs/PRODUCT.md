@@ -12,7 +12,8 @@ and not a notification lamp.
 2. **It speaks up for one thing: something waits for you.** A hand-off or a
    question from an agent. Everything else is acknowledged, not announced: a
    task that is done or added somewhere else shows for 2.5 seconds on an idle
-   ring, then the ring is calm again. Deadlines only change the ring.
+   ring, then the ring is calm again. Deadlines only change the ring. During a
+   Do (O3b, planned) it holds even that: only the count changes.
 3. **Your hand acts.** Every write is a deliberate gesture. A card that arrives
    can never take a gesture that started before it was visible.
 4. **Calm by default.** One pulse per request. No sound. No pulse at night. No
@@ -27,7 +28,7 @@ and not a notification lamp.
 | When | Orb |
 |---|---|
 | Morning | What is left, what is overdue or due, what is starred |
-| Working | The one task you pinned, or the count |
+| Working | The one task you pinned (later: the one you Do on any device), or the count |
 | An agent finishes or asks | One pulse, the title and the note; you hold to accept or tap an answer |
 | A thought | Hold, say it, see the words, accept; it is in the Inbox |
 | Added by you or an agent | The ring opens a new slot and names the task and who added it |
