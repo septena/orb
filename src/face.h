@@ -65,9 +65,9 @@ int8_t faceChoiceAt(const ReviewItem &r, int16_t x, int16_t y);
 uint8_t faceChoiceCount(const ReviewItem &r);
 // The choice row on the active Do menu (0 = Stop for now, 1 = Keep going), or -1.
 int8_t faceDoMenuAt(int16_t x, int16_t y);
-// How long a witness moment shows: the app's completion settle window
-// (septena registry/tokens.json motion.completion.settleDelayMs, src/motion.h).
-static const uint32_t GHOST_MS = MOTION_SETTLE_DELAY_MS;
+// How long a witness moment shows on the orb: 1.5x the app's settle window
+// (4.5 s = MOTION_SETTLE_DELAY_MS * 3 / 2) so a glance across the desk catches it.
+static const uint32_t GHOST_MS = (MOTION_SETTLE_DELAY_MS * 3) / 2;
 bool faceGhosting(const UiState &ui, uint32_t ms);
 bool faceLettingGo(const UiState &ui, uint32_t ms);
 bool faceAdding(const UiState &ui, uint32_t ms);

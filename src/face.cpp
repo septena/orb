@@ -513,134 +513,146 @@ static float distSeg(float px0, float py0, float ax, float ay, float bx, float b
   return hypotf(px0 - (ax + t * vx), py0 - (ay + t * vy));
 }
 
-// Smooth opacity envelope for a GHOST_MS moment: quick fade-in, steady hold,
-// and MOTION_FADE_OUT_MS exhale at the end so it never hard-cuts back.
+// Signed distance to Septena's canonical rounded-square checkbox
+// (TaskCheckbox.swift: cornerRadius = 25% of box size = 0.5 * halfSize).
+static inline float sdRoundBox(float px0, float py0, float cx, float cy, float hs) {
+  const float cr = hs * 0.5f;
+  const float qx = fabsf(px0 - cx) - (hs - cr);
+  const float qy = fabsf(py0 - cy) - (hs - cr);
+  return hypotf(fmaxf(qx, 0.0f), fmaxf(qy, 0.0f)) + fminf(fmaxf(qx, qy), 0.0f) - cr;
+}
+
+// Registry two-stage pop curve (from -> peak -> 1.0 over MOTION_CHECK_POP_MS).
+static float springPop(uint32_t el, float fromScale, float peakScale) {
+  if (el >= MOTION_CHECK_POP_MS) return 1.0f;
+  const float p = (float)el / (float)MOTION_CHECK_POP_MS;
+  if (p < 0.55f) {
+    return fromScale + (peakScale - fromScale) * easeInOut(p / 0.55f);
+  }
+  return peakScale + (1.0f - peakScale) * easeInOut((p - 0.55f) / 0.45f);
+}
+
+// Smooth opacity envelope for a GHOST_MS witness moment: quick fade-in, steady
+// hold (4.5 s), and MOTION_FADE_OUT_MS (350 ms) exhale at the end.
 static float momentAlpha(uint32_t startMs, uint32_t ms) {
   const uint32_t el = ms - startMs;
   if (el >= GHOST_MS) return 0;
   float a = 1.0f;
-  if (el < 160) a = (float)el / 160.0f;
+  if (el < 120) a = (float)el / 120.0f;
   const uint32_t fadeStart = GHOST_MS > MOTION_FADE_OUT_MS ? GHOST_MS - MOTION_FADE_OUT_MS : 0;
   if (el > fadeStart) a *= 1.0f - (float)(el - fadeStart) / (float)MOTION_FADE_OUT_MS;
   return fminf(1.0f, fmaxf(0.0f, a));
 }
 
-// Cross-device completion witness: spring-popped check badge + progressive stroke
-// + expanding halo + gently rising title + smooth fade-out (src/motion.h).
-static void drawDoneMoment(const Snapshot &s, const UiState &ui, uint32_t ms) {
-  const uint32_t el = ms - ui.ghostAt;
-  const float fade = momentAlpha(ui.ghostAt, ms);
+enum WitnessKind : uint8_t { WITNESS_DONE = 0, WITNESS_ADDED, WITNESS_LET_GO };
+
+// One unified, canonical witness animation for every transient interruption
+// (Done, Added, Let go): rounded-square checkbox pop + matching rounded-square
+// outward pulse ring + mark pop + gently rising title + smooth fade-out.
+// Every timing and scale comes directly from src/motion.h (registry/tokens.json).
+static void drawWitnessMoment(uint32_t startMs, uint32_t ms, WitnessKind kind,
+                              uint16_t col, const char *label, const char *title, uint8_t n) {
+  const uint32_t el = ms - startMs;
+  const float fade = momentAlpha(startMs, ms);
   if (fade <= 0) return;
 
-  // 1. Expanding stamp halo around the center check badge.
-  const float cyBadge = (float)(CY - 68);
-  const float baseR = 27.0f;
-  const uint32_t haloMs = MOTION_PULSE_RING_MS + 220;
+  const float cyBox = (float)(CY - 78);
+  const float baseHalf = 24.0f;   // 48x48 canonical rounded square, corner = 12px
   uint16_t *fb = gfx->fb();
-  if (el < haloMs) {
-    const float p = (float)el / (float)haloMs;
+
+  // 1. Canonical rounded-square outward pulse ring (TaskCheckbox.pulseRings).
+  if (el < MOTION_PULSE_RING_MS) {
+    const float p = (float)el / (float)MOTION_PULSE_RING_MS;
     const float out = 1.0f - (1.0f - p) * (1.0f - p);
-    const float rad = baseR * (MOTION_RING_FROM_SCALE + (MOTION_RING_TO_SCALE * 1.4f - MOTION_RING_FROM_SCALE) * out);
-    const float al0 = (1.0f - out) * 0.85f * fade;
-    const uint16_t hCol = blend565(s.accent, INK, (uint8_t)((1.0f - out) * 130));
-    const int16_t reach = (int16_t)(rad + 4);
-    for (int16_t y = (int16_t)cyBadge - reach; y <= (int16_t)cyBadge + reach; y++) {
+    const float rScale = MOTION_RING_FROM_SCALE + (MOTION_RING_TO_SCALE - MOTION_RING_FROM_SCALE) * out;
+    const float hs = baseHalf * rScale;
+    const float al0 = (1.0f - out) * MOTION_RING_OPACITY * fade;
+    const int16_t reach = (int16_t)(hs + 4);
+    for (int16_t y = (int16_t)cyBox - reach; y <= (int16_t)cyBox + reach; y++) {
       if (y < 0 || y >= SCR_H) continue;
       for (int16_t x = CX - reach; x <= CX + reach; x++) {
         if (x < 0 || x >= SCR_W) continue;
-        const float d = fabsf(hypotf(x + 0.5f - CX, y + 0.5f - cyBadge) - rad);
-        const float al = fminf(1.0f, fmaxf(0.0f, 2.2f - d)) * al0;
+        const float d = fabsf(sdRoundBox(x + 0.5f, y + 0.5f, (float)CX, cyBox, hs));
+        const float al = fminf(1.0f, fmaxf(0.0f, 1.8f - d)) * al0;
         if (al <= 0) continue;
         uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
-        dst = blend565(dst, hCol, (uint8_t)(al * 255));
+        dst = blend565(dst, col, (uint8_t)(al * 255));
       }
     }
   }
 
-  // 2. Filled check circle with registry spring pop (from -> peak -> 1.0).
-  float scale = 1.0f;
-  if (el < MOTION_CHECK_POP_MS) {
-    const float p = (float)el / (float)MOTION_CHECK_POP_MS;
-    if (p < 0.55f) {
-      const float u = easeInOut(p / 0.55f);
-      scale = MOTION_POP_FROM_SCALE + (MOTION_POP_PEAK_SCALE - MOTION_POP_FROM_SCALE) * u;
-    } else {
-      const float u = easeInOut((p - 0.55f) / 0.45f);
-      scale = MOTION_POP_PEAK_SCALE + (1.0f - MOTION_POP_PEAK_SCALE) * u;
-    }
-  }
-  const float r = baseR * scale;
-  const uint16_t badgeCol = blend565(BLACK, s.accent, (uint8_t)(fade * 255));
-  const int16_t rBox = (int16_t)(r + 2);
-  for (int16_t y = (int16_t)cyBadge - rBox; y <= (int16_t)cyBadge + rBox; y++) {
+  // 2. Canonical rounded-square checkbox (filled for Done, hollow for Added & Let go).
+  const float boxScale = springPop(el, MOTION_POP_FROM_SCALE, MOTION_POP_PEAK_SCALE);
+  const float hs = baseHalf * boxScale;
+  const bool filled = (kind == WITNESS_DONE);
+  const float strokeW = 3.2f * boxScale;
+  const int16_t rBox = (int16_t)(hs + 3);
+  for (int16_t y = (int16_t)cyBox - rBox; y <= (int16_t)cyBox + rBox; y++) {
     if (y < 0 || y >= SCR_H) continue;
     for (int16_t x = CX - rBox; x <= CX + rBox; x++) {
       if (x < 0 || x >= SCR_W) continue;
-      const float al = fminf(1.0f, fmaxf(0.0f, r + 0.5f - hypotf(x + 0.5f - CX, y + 0.5f - cyBadge))) * fade;
+      const float d = sdRoundBox(x + 0.5f, y + 0.5f, (float)CX, cyBox, hs);
+      float a = 0;
+      if (filled) {
+        a = fminf(1.0f, fmaxf(0.0f, 0.5f - d));
+      } else {
+        const float outer = fminf(1.0f, fmaxf(0.0f, 0.5f - d));
+        const float inner = fminf(1.0f, fmaxf(0.0f, d + strokeW + 0.5f));
+        a = outer < inner ? outer : inner;
+      }
+      a *= fade;
+      if (a <= 0) continue;
+      uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
+      dst = blend565(dst, col, (uint8_t)(a * 255));
+    }
+  }
+
+  // 3. Center mark inside the box on the registry's markFrom -> markPeak -> 1.0 curve.
+  const float mScale = springPop(el, MOTION_MARK_FROM_SCALE, MOTION_MARK_PEAK_SCALE);
+  const uint16_t markCol = filled ? INK : col;
+  const float halfW = 2.4f * mScale;
+  const int16_t mBox = (int16_t)(16 * mScale + 4);
+  for (int16_t y = (int16_t)cyBox - mBox; y <= (int16_t)cyBox + mBox; y++) {
+    if (y < 0 || y >= SCR_H) continue;
+    for (int16_t x = CX - mBox; x <= CX + mBox; x++) {
+      if (x < 0 || x >= SCR_W) continue;
+      float d = 1e6f;
+      if (kind == WITNESS_DONE) {
+        const float ax = CX - 10.5f * mScale, ay = cyBox + 0.5f * mScale;
+        const float bx = CX - 2.5f * mScale,  by = cyBox + 8.5f * mScale;
+        const float cx1 = CX + 11.0f * mScale, cy1 = cyBox - 8.5f * mScale;
+        const float d1 = distSeg(x + 0.5f, y + 0.5f, ax, ay, bx, by);
+        const float d2 = distSeg(x + 0.5f, y + 0.5f, bx, by, cx1, cy1);
+        d = d1 < d2 ? d1 : d2;
+      } else if (kind == WITNESS_ADDED) {
+        const float arm = 10.0f * mScale;
+        const float d1 = distSeg(x + 0.5f, y + 0.5f, CX - arm, cyBox, CX + arm, cyBox);
+        const float d2 = distSeg(x + 0.5f, y + 0.5f, CX, cyBox - arm, CX, cyBox + arm);
+        d = d1 < d2 ? d1 : d2;
+      } else {
+        const float arm = 9.5f * mScale;
+        d = distSeg(x + 0.5f, y + 0.5f, CX - arm, cyBox, CX + arm, cyBox);
+      }
+      const float al = fminf(1.0f, fmaxf(0.0f, halfW + 0.6f - d)) * fade;
       if (al <= 0) continue;
       uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
-      dst = blend565(dst, badgeCol, (uint8_t)(al * 255));
+      dst = blend565(dst, markCol, (uint8_t)(al * 255));
     }
   }
 
-  // 3. Progressive crisp checkmark stroke drawn left -> corner -> right.
-  if (el >= 70) {
-    const float cp = fminf(1.0f, (float)(el - 70) / 210.0f);
-    const float ax = CX - 10.5f * scale, ay = cyBadge + 0.5f * scale;
-    const float bx = CX - 2.5f * scale,  by = cyBadge + 8.5f * scale;
-    const float cx1 = CX + 11.5f * scale, cy1 = cyBadge - 8.5f * scale;
-    const float seg1 = fminf(1.0f, cp / 0.42f);
-    const float seg2 = cp > 0.42f ? (cp - 0.42f) / 0.58f : 0.0f;
-    const float p1x = ax + (bx - ax) * seg1, p1y = ay + (by - ay) * seg1;
-    const float p2x = bx + (cx1 - bx) * seg2, p2y = by + (cy1 - by) * seg2;
-    const float halfW = 2.4f * scale;
-    const int16_t ckBox = (int16_t)(16 * scale + 4);
-    for (int16_t y = (int16_t)cyBadge - ckBox; y <= (int16_t)cyBadge + ckBox; y++) {
-      if (y < 0 || y >= SCR_H) continue;
-      for (int16_t x = CX - ckBox; x <= CX + ckBox; x++) {
-        if (x < 0 || x >= SCR_W) continue;
-        float d = distSeg(x + 0.5f, y + 0.5f, ax, ay, p1x, p1y);
-        if (seg2 > 0) {
-          const float d2 = distSeg(x + 0.5f, y + 0.5f, bx, by, p2x, p2y);
-          if (d2 < d) d = d2;
-        }
-        const float al = fminf(1.0f, fmaxf(0.0f, halfW + 0.6f - d)) * fade;
-        if (al <= 0) continue;
-        uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
-        dst = blend565(dst, INK, (uint8_t)(al * 255));
-      }
-    }
-  }
-
-  // 4. Task title eases upward into place and fades smoothly in & out.
-  const float tp = el > 50 ? fminf(1.0f, (float)(el - 50) / 260.0f) : 0.0f;
+  // 4. Kicker + title glide smoothly into place on one shared cadence.
+  const float tp = fminf(1.0f, (float)el / (float)MOTION_CHECK_POP_MS);
   const float tEase = 1.0f - (1.0f - tp) * (1.0f - tp);
-  const int16_t slideY = (int16_t)((1.0f - tEase) * 14.0f);
+  const int16_t dy = (int16_t)((1.0f - tEase) * 10.0f);
   const uint8_t tAlpha = (uint8_t)(tEase * fade * 255);
   if (tAlpha > 8) {
-    const uint16_t titleCol = blend565(BLACK, INK, tAlpha);
-    const uint16_t subCol = blend565(BLACK, MUTED, tAlpha);
-    txtWrappedFn(inter_title, ui.ghostTitle, innerChord, CY + 2 + slideY, 36, titleCol, 3);
-    if (ui.ghostN > 1) {
+    if (label && label[0]) txtCenter(inter_small, label, CX, CY - 22 + dy, blend565(BLACK, col, tAlpha), 2);
+    txtWrappedFn(inter_title, title, innerChord, CY + 14 + dy, 36, blend565(BLACK, INK, tAlpha), 3);
+    if (n > 1) {
       char more[24];
-      snprintf(more, sizeof(more), "and %u more", ui.ghostN - 1);
-      txtCenter(inter_body, more, CX, CY + 114 + slideY, subCol);
+      snprintf(more, sizeof(more), "and %u more", n - 1);
+      txtCenter(inter_body, more, CX, CY + 122 + dy, blend565(BLACK, MUTED, tAlpha));
     }
-  }
-}
-
-static void drawMoment(uint32_t startMs, uint32_t ms, uint16_t labelCol, const char *label, const char *title, uint8_t n) {
-  const float a = momentAlpha(startMs, ms);
-  if (a <= 0) return;
-  const uint8_t u = (uint8_t)(a * 255);
-  const float slide = (1.0f - fminf(1.0f, (float)(ms - startMs) / 220.0f));
-  const int16_t dy = (int16_t)(slide * slide * 10.0f);
-  txtCenter(inter_small, label, CX, CY - 60 + dy, blend565(BLACK, labelCol, u), 2);
-  txtWrappedFn(inter_title, title, innerChord, CY - 8 + dy, 36, blend565(BLACK, INK, u), 3);
-  if (n > 1) {
-    char more[24];
-    snprintf(more, sizeof(more), "and %u more", n - 1);
-    txtCenter(inter_body, more, CX, CY + 106 + dy, blend565(BLACK, MUTED, u));
   }
 }
 
@@ -831,13 +843,11 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   drawStampPulse(s, ui, ms);
 
   if (faceGhosting(ui, ms)) {
-    drawRippleAt(ui.ghostAt, ms, s.accent);
-    drawDoneMoment(s, ui, ms);
+    drawWitnessMoment(ui.ghostAt, ms, WITNESS_DONE, s.accent, "DONE", ui.ghostTitle, ui.ghostN);
     return;
   }
   if (faceLettingGo(ui, ms)) {
-    drawMoment(ui.letGoAt, ms, MUTED, "LET GO", ui.letGoTitle, ui.letGoN);
-    drawRippleAt(ui.letGoAt, ms, MUTED, true);
+    drawWitnessMoment(ui.letGoAt, ms, WITNESS_LET_GO, MUTED, "LET GO", ui.letGoTitle, ui.letGoN);
     return;
   }
   if (faceAdding(ui, ms)) {
@@ -847,7 +857,7 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
       upper(ui.addWho, who, sizeof(who));
       snprintf(label, sizeof(label), "ADDED BY %s", who);
     }
-    drawMoment(ui.addAt, ms, s.accent, label, ui.addTitle, ui.addN);
+    drawWitnessMoment(ui.addAt, ms, WITNESS_ADDED, s.accent, label, ui.addTitle, ui.addN);
     return;
   }
 
