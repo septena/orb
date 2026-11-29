@@ -9,9 +9,9 @@ second phone and not a notification lamp.
 
 ## Principles
 
-1. **Glance first.** The ring answers "how is today going" from across the desk.
-   Text is for someone who looks closer. On heavy days (>20 tasks), the ring
-   stays calm as a proportional arc rather than collapsing into slivers.
+1. **Glance first.** The ring answers "how is today going" from across the desk
+   in one consistent advent-calendar segment language at every count. Text is
+   for someone who looks closer.
 2. **Witness, not scorekeeper.** Completed tasks stay filled on the ring all day,
    letting go of a task gets equal dignity to finishing one, and stopping a Do
    leaves quiet proof that you worked on it. No streaks, no quotas, no guilt
