@@ -381,17 +381,101 @@ static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, flo
   slotsMoving = false;
 }
 
-// One thin circle opening across the ring and fading (arrival or Do planned end).
-static void drawRippleAt(uint32_t startMs, uint32_t ms, uint16_t col, bool inward = false) {
-  const float p = (float)(ms - startMs) / 1100.0f;
-  if (!startMs || p >= 1 || !px) return;
-  const float ease = 1 - (1 - p) * (1 - p);
-  const float rad = inward ? BAND_OUT - ease * (BAND_OUT - BAND_IN) : BAND_IN + ease * (BAND_OUT - BAND_IN);
+// Full-face radial wave using the circular glass geometry: sweeps from center
+// to bezel (34 -> 226 px) on Done, Added, and Review/Question arrivals, or
+// gently inward (226 -> 34 px) on Let go. Fast annular scan (~0.4 ms/frame).
+static const uint32_t RADIAL_WAVE_MS = 780;
+static void drawRadialWave(uint32_t startMs, uint32_t ms, uint16_t col, bool inward = false) {
+  if (!startMs || ms < startMs) return;
+  const uint32_t el = ms - startMs;
+  if (el >= RADIAL_WAVE_MS) return;
+  const float p = (float)el / (float)RADIAL_WAVE_MS;
+  const float ease = 1.0f - (1.0f - p) * (1.0f - p) * (1.0f - p);  // cubic ease-out
+  const float r0 = 34.0f, r1 = BAND_OUT;
+  const float rad = inward ? r1 - ease * (r1 - r0) : r0 + ease * (r1 - r0);
+  const float fade = (p < 0.10f ? p / 0.10f : 1.0f) * (1.0f - p) * 0.72f;
+  if (fade <= 0.01f) return;
+
+  const float trail = 18.0f;   // soft trailing wake behind the leading crest
+  const float rOuter = fminf((float)CX - 1.0f, inward ? rad + trail : rad + 3.0f);
+  const float rInner = fmaxf(0.0f, inward ? rad - 3.0f : rad - trail);
+  const uint16_t crestCol = blend565(col, INK, (uint8_t)((1.0f - p) * 110));
+  uint16_t *fb = gfx->fb();
+
+  const int16_t yMin = (int16_t)fmaxf(0.0f, floorf(CY - rOuter));
+  const int16_t yMax = (int16_t)fminf((float)(SCR_H - 1), ceilf(CY + rOuter));
+  for (int16_t y = yMin; y <= yMax; y++) {
+    const float dy = (y + 0.5f) - CY;
+    const float dy2 = dy * dy;
+    const float out2 = rOuter * rOuter - dy2;
+    if (out2 <= 0) continue;
+    const int16_t xOut = (int16_t)ceilf(sqrtf(out2));
+    const float in2 = rInner * rInner - dy2;
+    const int16_t xIn = in2 > 0 ? (int16_t)floorf(sqrtf(in2)) : 0;
+
+    auto paintSpan = [&](int16_t x0, int16_t x1) {
+      if (x0 < 0) x0 = 0;
+      if (x1 >= SCR_W) x1 = SCR_W - 1;
+      uint16_t *row = fb + (uint32_t)y * SCR_W;
+      for (int16_t x = x0; x <= x1; x++) {
+        const float dx = (x + 0.5f) - CX;
+        const float r = hypotf(dx, dy);
+        const float behind = inward ? (r - rad) : (rad - r);
+        float a = 0;
+        if (behind >= -2.5f && behind <= 2.5f) {
+          a = fminf(1.0f, (2.5f - fabsf(behind)) / 1.8f);
+        } else if (behind > 2.5f && behind < trail) {
+          const float u = 1.0f - (behind - 2.5f) / (trail - 2.5f);
+          a = u * u * 0.35f;
+        }
+        a *= fade;
+        if (a <= 0.01f) continue;
+        const uint16_t c = fabsf(behind) < 2.2f ? crestCol : col;
+        row[x] = blend565(row[x], c, (uint8_t)(fminf(1.0f, a) * 255));
+      }
+    };
+
+    if (xIn > 0) {
+      paintSpan(CX - xOut, CX - xIn);
+      paintSpan(CX + xIn, CX + xOut);
+    } else {
+      paintSpan(CX - xOut, CX + xOut);
+    }
+  }
+}
+
+// Subtle circular hold arc inside the Today ring (r = 164..167, inside px[])
+// that sweeps smoothly around the glass while an interruption stays visible.
+static const float HOLD_ARC_IN = 164.0f, HOLD_ARC_OUT = 167.0f;
+static void drawRadialHoldArc(uint32_t startMs, uint32_t durationMs, uint32_t ms, uint16_t col,
+                              bool counterclockwise = false) {
+  if (!px || !startMs || !durationMs || ms < startMs) return;
+  const uint32_t el = ms - startMs;
+  if (el >= durationMs) return;
+  const float rem = 1.0f - (float)el / (float)durationMs;
+  float fade = el < 160 ? (float)el / 160.0f : 1.0f;
+  const uint32_t fadeStart = durationMs > MOTION_FADE_OUT_MS ? durationMs - MOTION_FADE_OUT_MS : 0;
+  if (el > fadeStart) fade *= 1.0f - (float)(el - fadeStart) / (float)MOTION_FADE_OUT_MS;
+  if (fade <= 0.01f) return;
+  const uint16_t cutAng = (uint16_t)(fminf(fmaxf(rem, 0.0f), 0.9999f) * 65536.0f);
+  const uint8_t maxA = (uint8_t)(fade * 170);
   uint16_t *fb = gfx->fb();
   for (uint32_t k = 0; k < pxCount; k++) {
-    const float al = fminf(1, 2.5f - fabsf(px[k].r16 / 16.0f - rad)) * (1 - p);
-    if (al > 0) fb[px[k].idx] = blend565(fb[px[k].idx], col, (uint8_t)(al * 255));
+    const RingPx &p = px[k];
+    const float r = p.r16 / 16.0f;
+    if (r < HOLD_ARC_IN - 1 || r > HOLD_ARC_OUT + 1) continue;
+    const uint8_t a = edgeAlpha(r, HOLD_ARC_IN, HOLD_ARC_OUT);
+    if (!a) continue;
+    const bool lit = cutAng > 0 && (counterclockwise ? (p.ang >= (uint16_t)(65536 - cutAng)) : (p.ang <= cutAng));
+    const uint16_t c = lit ? col : TRACK;
+    const uint8_t al = (uint8_t)((uint16_t)a * (lit ? maxA : (uint8_t)(fade * 90)) / 255);
+    if (al) fb[p.idx] = blend565(fb[p.idx], c, al);
   }
+}
+
+// One thin circle opening across the ring and fading (Do planned end).
+static void drawRippleAt(uint32_t startMs, uint32_t ms, uint16_t col, bool inward = false) {
+  drawRadialWave(startMs, ms, col, inward);
 }
 
 static void drawPager(View v) {
@@ -809,7 +893,7 @@ static void drawDo(const Snapshot &s, const UiState &ui, uint32_t ms) {
   txtCenter(inter_small, ui.hold > 0 ? "KEEP HOLDING" : "DOING", CX, CY - 72, s.accent, 2);
   txtWrappedFn(inter_title, d.title, innerChord, CY - 24, 36, INK, 3);
   txtCenter(inter_title, timeStr, CX, CY + 92, MUTED);
-  txtCenter(inter_small, ui.hold > 0 ? "Release to cancel" : "Hold to finish  \xC2\xB7  Tap to stop",
+  txtCenter(inter_small, ui.hold > 0 ? "Release to cancel" : "Hold to finish  \xE2\x80\xA2  Tap to stop",
             CX, CY + 126, ui.hold > 0 ? s.accent : FAINT, 1);
   drawStatusLine(s, ui, ms);
 }
@@ -817,7 +901,8 @@ static void drawDo(const Snapshot &s, const UiState &ui, uint32_t ms) {
 static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (const ReviewItem *r = cardItem(s, ui)) {
     drawTodayRing(s, ui, -1, !r->t.done && ui.hold > 0 ? ui.hold : -1, ms);
-    drawRippleAt(ui.cardAt, ms, INK);
+    drawRadialWave(ui.cardAt, ms, INK, false);
+    if (!r->t.done && ui.hold <= 0) drawRadialHoldArc(ui.cardAt, 8000, ms, INK, false);
     if (r->question) {
       OrbTask asked = r->t;
       strlcpy(asked.title, r->note, sizeof(asked.title));
@@ -843,10 +928,14 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   drawStampPulse(s, ui, ms);
 
   if (faceGhosting(ui, ms)) {
+    drawRadialWave(ui.ghostAt, ms, s.accent, false);
+    drawRadialHoldArc(ui.ghostAt, GHOST_MS, ms, s.accent, false);
     drawWitnessMoment(ui.ghostAt, ms, WITNESS_DONE, s.accent, "DONE", ui.ghostTitle, ui.ghostN);
     return;
   }
   if (faceLettingGo(ui, ms)) {
+    drawRadialWave(ui.letGoAt, ms, MUTED, true);
+    drawRadialHoldArc(ui.letGoAt, GHOST_MS, ms, MUTED, true);
     drawWitnessMoment(ui.letGoAt, ms, WITNESS_LET_GO, MUTED, "LET GO", ui.letGoTitle, ui.letGoN);
     return;
   }
@@ -857,6 +946,8 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
       upper(ui.addWho, who, sizeof(who));
       snprintf(label, sizeof(label), "ADDED BY %s", who);
     }
+    drawRadialWave(ui.addAt, ms, s.accent, false);
+    drawRadialHoldArc(ui.addAt, GHOST_MS, ms, s.accent, false);
     drawWitnessMoment(ui.addAt, ms, WITNESS_ADDED, s.accent, label, ui.addTitle, ui.addN);
     return;
   }
@@ -921,11 +1012,10 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (isEvening(s) && (s.doneTodayCount > 0 || s.letGoTodayCount > 0)) {
     if (s.doneTodayCount > 0) {
       snprintf(num, sizeof(num), "%u", s.doneTodayCount);
-      if (s.letGoTodayCount > 0) snprintf(sub, sizeof(sub), "done  \xC2\xB7  %u left", open);
-      else snprintf(sub, sizeof(sub), "done  \xC2\xB7  %u left", open);
+      snprintf(sub, sizeof(sub), "done  \xE2\x80\xA2  %u left", open);
     } else {
       snprintf(num, sizeof(num), "%u", s.letGoTodayCount);
-      snprintf(sub, sizeof(sub), "let go  \xC2\xB7  %u left", open);
+      snprintf(sub, sizeof(sub), "let go  \xE2\x80\xA2  %u left", open);
     }
     txtCenter(inter_big, num, CX, CY - 2, s.accent);
     txtCenter(inter_body, sub, CX, CY + 32, INK);
@@ -1022,7 +1112,7 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
   const char *hint = t.done      ? ""
                    : ui.hold > 0 ? "Keep holding"
                    : t.review    ? "Hold to accept"
-                                 : "Hold to finish  \xC2\xB7  Tap to Do";
+                                 : "Hold to finish  \xE2\x80\xA2  Tap to Do";
   if (hint[0]) txtCenter(inter_small, hint, CX, CY + 110, ui.hold > 0 ? s.accent : FAINT, 1);
 }
 
