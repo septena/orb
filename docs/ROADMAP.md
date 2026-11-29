@@ -55,7 +55,7 @@ changes only the count, and nothing that is added or done shows a card.
 
 - **What.** The slot grows from nothing while the others make room (0.7 s), in
   the accent. The middle shows "ADDED" or "ADDED BY YOUR AGENT" and the title
-  for 2.5 seconds, the same time as the ghost check. A task that is not on Today
+  for 3 seconds, the same time as the ghost check. A task that is not on Today
   gets the middle text and no slot.
 - **Source.** The added feed (septena #430), never a guess from a new id on
   Today: that cannot tell "created" from "moved to Today".

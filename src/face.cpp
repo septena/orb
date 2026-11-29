@@ -350,7 +350,9 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
   }
 }
 
-static const uint32_t GROW_MS = 700, FILL_MS = 450;
+// A slot fills in the app's check pop time (src/motion.h, from the septena
+// registry). Arrivals keep their own grow.
+static const uint32_t GROW_MS = 700, FILL_MS = MOTION_CHECK_POP_MS;
 
 static bool among(const char (*ids)[16], uint8_t n, const char *id) {
   for (uint8_t i = 0; i < n; i++) if (strcmp(ids[i], id) == 0) return true;
@@ -446,18 +448,28 @@ bool faceGhosting(const UiState &ui, uint32_t ms) {
   return ui.ghostAt && ms - ui.ghostAt < GHOST_MS;
 }
 
-// A check pulse on each slot another device just filled: one ring opening
-// from the slot, fading as it grows. Drawn on the home ring only.
-static void drawGhostPulse(const Snapshot &s, const UiState &ui, uint32_t ms) {
-  const float p = (float)(ms - ui.ghostAt) / 700.0f;
-  if (p >= 1) return;
+// The app's stamp ring on each slot that just filled, done here or on
+// another device: one ring opening from the slot, from ringFromScale to
+// ringToScale of STAMP_R at ringOpacity, ease-out over pulseRingMs
+// (src/motion.h, the septena registry's motion.completion). Home ring only.
+static const float STAMP_R = 18;
+
+static bool stamping(const UiState &ui, uint32_t ms) {
+  return ui.fillAt && ms - ui.fillAt < MOTION_PULSE_RING_MS;
+}
+
+static void drawStampPulse(const Snapshot &s, const UiState &ui, uint32_t ms) {
+  if (!stamping(ui, ms)) return;
+  const float p = (float)(ms - ui.fillAt) / MOTION_PULSE_RING_MS;
   float a0[MAX_TASKS], a1[MAX_TASKS];
   layout(s.count, a0, a1);
   uint16_t *fb = gfx->fb();
-  const float rad = 8 + 26 * easeInOut(p), al0 = (1 - p) * 0.9f;
-  for (uint8_t g = 0; g < ui.ghostN; g++)
+  const float out = 1 - (1 - p) * (1 - p);
+  const float rad = STAMP_R * (MOTION_RING_FROM_SCALE + (MOTION_RING_TO_SCALE - MOTION_RING_FROM_SCALE) * out);
+  const float al0 = (1 - out) * MOTION_RING_OPACITY;
+  for (uint8_t g = 0; g < ui.fillN; g++)
     for (uint8_t i = 0; i < s.count; i++) {
-      if (strcmp(s.tasks[i].id, ui.ghostIds[g]) != 0) continue;
+      if (strcmp(s.tasks[i].id, ui.fillIds[g]) != 0) continue;
       const float t = (a0[i] + a1[i]) / 2 * 2 * (float)M_PI;
       const float mx = CX + sinf(t) * MARK_R, my = CY - cosf(t) * MARK_R;
       const int16_t reach = (int16_t)(rad + 4);
@@ -603,9 +615,9 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   }
   const int16_t pinned = facePinned(s, ui);
   drawTodayRing(s, ui, -1, pinned >= 0 && ui.hold > 0 ? ui.hold : -1, ms);
+  drawStampPulse(s, ui, ms);
   if (faceGhosting(ui, ms)) {
     drawMoment(s, "JUST DONE", ui.ghostTitle, ui.ghostN);
-    drawGhostPulse(s, ui, ms);
     return;
   }
   if (faceAdding(ui, ms)) {
@@ -890,7 +902,9 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
 // the top in 0.8 s, ease-in-out; a comet head in the accent with a tail over
 // the last 22% of the turn, a soft glow under a crisp line; fade in over
 // 0.12 s, fade out over 0.4 s from just before the end.
-static const uint32_t ARC_TRAVEL_MS = 800, ARC_FADE_IN_MS = 120, ARC_FADE_OUT_MS = 400;
+// Every number is the registry's motion.cleared orbit (src/motion.h).
+static const uint32_t ARC_TRAVEL_MS = MOTION_CLEARED_ORBIT_TRAVEL_MS, ARC_FADE_IN_MS = MOTION_CLEARED_FADE_IN_MS,
+                      ARC_FADE_OUT_MS = MOTION_CLEARED_FADE_OUT_MS;
 static const float ARC_R = MARK_R;
 
 
@@ -903,10 +917,10 @@ static void drawArcFlourish(const Snapshot &s, const UiState &ui, uint32_t ms) {
   const uint32_t el = ms - ui.clearedAt;
   const float t = easeInOut(fminf(1.0f, (float)el / ARC_TRAVEL_MS));
   float op = fminf(1.0f, (float)el / ARC_FADE_IN_MS);
-  const uint32_t outFrom = ARC_TRAVEL_MS - 50;
+  const uint32_t outFrom = ARC_TRAVEL_MS - MOTION_CLEARED_FADE_OUT_LEAD_MS;
   if (el > outFrom) op *= fmaxf(0, 1 - (float)(el - outFrom) / ARC_FADE_OUT_MS);
   if (op <= 0) return;
-  const float tail0 = fmaxf(0, t - 0.22f);
+  const float tail0 = fmaxf(0, t - MOTION_CLEARED_ORBIT_TAIL);
   uint16_t *fb = gfx->fb();
   for (uint32_t k = 0; k < pxCount; k++) {
     const RingPx &p = px[k];
@@ -964,7 +978,7 @@ static void drawBoot(const char *status, const char *foot) {
 
 bool faceMoving(const UiState &ui, uint32_t ms) {
   return faceCelebrating(ui, ms) || faceGhosting(ui, ms) || faceAdding(ui, ms) || faceCard(ui) ||
-         (ui.growAt && ms - ui.growAt < GROW_MS + 100) || (ui.fillAt && ms - ui.fillAt < FILL_MS + 100);
+         (ui.growAt && ms - ui.growAt < GROW_MS + 100) || (ui.fillAt && ms - ui.fillAt < FILL_MS + 100) || stamping(ui, ms);
 }
 
 // The middle fades in when it changes to something else, so nothing cuts. The

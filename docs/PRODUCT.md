@@ -11,7 +11,7 @@ and not a notification lamp.
    Text is for someone who looks closer.
 2. **It speaks up for one thing: something waits for you.** A hand-off or a
    question from an agent. Everything else is acknowledged, not announced: a
-   task that is done or added somewhere else shows for 2.5 seconds on an idle
+   task that is done or added somewhere else shows for 3 seconds on an idle
    ring, then the ring is calm again. Deadlines only change the ring. During a
    Do (O3b, planned) it holds even that: only the count changes.
 3. **Your hand acts.** Every write is a deliberate gesture. A card that arrives
