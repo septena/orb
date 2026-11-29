@@ -467,23 +467,23 @@ bool faceAdding(const UiState &ui, uint32_t ms) {
 
 // The app's stamp ring on each slot that just filled, done here or on
 // another device: one ring opening from the slot, from ringFromScale to
-// ringToScale of STAMP_R at ringOpacity, ease-out over pulseRingMs
-// (src/motion.h, the septena registry's motion.completion). Home ring only.
-static const float STAMP_R = 18;
+// ringToScale of STAMP_R, ease-out over pulseRingMs (src/motion.h).
+static const float STAMP_R = 26;
 
 static bool stamping(const UiState &ui, uint32_t ms) {
-  return ui.fillAt && ms - ui.fillAt < MOTION_PULSE_RING_MS;
+  return ui.fillAt && ms - ui.fillAt < MOTION_PULSE_RING_MS + 160;
 }
 
 static void drawStampPulse(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (!stamping(ui, ms)) return;
-  const float p = (float)(ms - ui.fillAt) / MOTION_PULSE_RING_MS;
+  const float p = fminf(1.0f, (float)(ms - ui.fillAt) / (float)(MOTION_PULSE_RING_MS + 160));
   float a0[MAX_TASKS], a1[MAX_TASKS];
   layout(s.count, a0, a1);
   uint16_t *fb = gfx->fb();
   const float out = 1 - (1 - p) * (1 - p);
   const float rad = STAMP_R * (MOTION_RING_FROM_SCALE + (MOTION_RING_TO_SCALE - MOTION_RING_FROM_SCALE) * out);
-  const float al0 = (1 - out) * MOTION_RING_OPACITY;
+  const float al0 = (1 - out) * fminf(1.0f, MOTION_RING_OPACITY * 1.45f);
+  const uint16_t col = blend565(s.accent, INK, (uint8_t)((1 - out) * 140));
   for (uint8_t g = 0; g < ui.fillN; g++)
     for (uint8_t i = 0; i < s.count; i++) {
       if (strcmp(s.tasks[i].id, ui.fillIds[g]) != 0) continue;
@@ -495,23 +495,152 @@ static void drawStampPulse(const Snapshot &s, const UiState &ui, uint32_t ms) {
         for (int16_t x = (int16_t)mx - reach; x <= (int16_t)mx + reach; x++) {
           if (x < 0 || x >= SCR_W) continue;
           const float d = fabsf(hypotf(x + 0.5f - mx, y + 0.5f - my) - rad);
-          const float al = fminf(1, fmaxf(0, 1.8f - d)) * al0;
+          const float al = fminf(1, fmaxf(0, 2.2f - d)) * al0;
           if (al <= 0) continue;
           uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
-          dst = blend565(dst, s.accent, (uint8_t)(al * 255));
+          dst = blend565(dst, col, (uint8_t)(al * 255));
         }
       }
       break;
     }
 }
 
-static void drawMoment(uint16_t labelCol, const char *label, const char *title, uint8_t n) {
-  txtCenter(inter_small, label, CX, CY - 60, labelCol, 2);
-  txtWrappedFn(inter_title, title, innerChord, CY - 8, 36, INK, 3);
+// Distance from point (px, py) to segment (ax, ay)-(bx, by).
+static float distSeg(float px0, float py0, float ax, float ay, float bx, float by) {
+  const float vx = bx - ax, vy = by - ay;
+  const float l2 = vx * vx + vy * vy;
+  const float t = l2 > 0 ? fminf(1.0f, fmaxf(0.0f, ((px0 - ax) * vx + (py0 - ay) * vy) / l2)) : 0;
+  return hypotf(px0 - (ax + t * vx), py0 - (ay + t * vy));
+}
+
+// Smooth opacity envelope for a GHOST_MS moment: quick fade-in, steady hold,
+// and MOTION_FADE_OUT_MS exhale at the end so it never hard-cuts back.
+static float momentAlpha(uint32_t startMs, uint32_t ms) {
+  const uint32_t el = ms - startMs;
+  if (el >= GHOST_MS) return 0;
+  float a = 1.0f;
+  if (el < 160) a = (float)el / 160.0f;
+  const uint32_t fadeStart = GHOST_MS > MOTION_FADE_OUT_MS ? GHOST_MS - MOTION_FADE_OUT_MS : 0;
+  if (el > fadeStart) a *= 1.0f - (float)(el - fadeStart) / (float)MOTION_FADE_OUT_MS;
+  return fminf(1.0f, fmaxf(0.0f, a));
+}
+
+// Cross-device completion witness: spring-popped check badge + progressive stroke
+// + expanding halo + gently rising title + smooth fade-out (src/motion.h).
+static void drawDoneMoment(const Snapshot &s, const UiState &ui, uint32_t ms) {
+  const uint32_t el = ms - ui.ghostAt;
+  const float fade = momentAlpha(ui.ghostAt, ms);
+  if (fade <= 0) return;
+
+  // 1. Expanding stamp halo around the center check badge.
+  const float cyBadge = (float)(CY - 68);
+  const float baseR = 27.0f;
+  const uint32_t haloMs = MOTION_PULSE_RING_MS + 220;
+  uint16_t *fb = gfx->fb();
+  if (el < haloMs) {
+    const float p = (float)el / (float)haloMs;
+    const float out = 1.0f - (1.0f - p) * (1.0f - p);
+    const float rad = baseR * (MOTION_RING_FROM_SCALE + (MOTION_RING_TO_SCALE * 1.4f - MOTION_RING_FROM_SCALE) * out);
+    const float al0 = (1.0f - out) * 0.85f * fade;
+    const uint16_t hCol = blend565(s.accent, INK, (uint8_t)((1.0f - out) * 130));
+    const int16_t reach = (int16_t)(rad + 4);
+    for (int16_t y = (int16_t)cyBadge - reach; y <= (int16_t)cyBadge + reach; y++) {
+      if (y < 0 || y >= SCR_H) continue;
+      for (int16_t x = CX - reach; x <= CX + reach; x++) {
+        if (x < 0 || x >= SCR_W) continue;
+        const float d = fabsf(hypotf(x + 0.5f - CX, y + 0.5f - cyBadge) - rad);
+        const float al = fminf(1.0f, fmaxf(0.0f, 2.2f - d)) * al0;
+        if (al <= 0) continue;
+        uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
+        dst = blend565(dst, hCol, (uint8_t)(al * 255));
+      }
+    }
+  }
+
+  // 2. Filled check circle with registry spring pop (from -> peak -> 1.0).
+  float scale = 1.0f;
+  if (el < MOTION_CHECK_POP_MS) {
+    const float p = (float)el / (float)MOTION_CHECK_POP_MS;
+    if (p < 0.55f) {
+      const float u = easeInOut(p / 0.55f);
+      scale = MOTION_POP_FROM_SCALE + (MOTION_POP_PEAK_SCALE - MOTION_POP_FROM_SCALE) * u;
+    } else {
+      const float u = easeInOut((p - 0.55f) / 0.45f);
+      scale = MOTION_POP_PEAK_SCALE + (1.0f - MOTION_POP_PEAK_SCALE) * u;
+    }
+  }
+  const float r = baseR * scale;
+  const uint16_t badgeCol = blend565(BLACK, s.accent, (uint8_t)(fade * 255));
+  const int16_t rBox = (int16_t)(r + 2);
+  for (int16_t y = (int16_t)cyBadge - rBox; y <= (int16_t)cyBadge + rBox; y++) {
+    if (y < 0 || y >= SCR_H) continue;
+    for (int16_t x = CX - rBox; x <= CX + rBox; x++) {
+      if (x < 0 || x >= SCR_W) continue;
+      const float al = fminf(1.0f, fmaxf(0.0f, r + 0.5f - hypotf(x + 0.5f - CX, y + 0.5f - cyBadge))) * fade;
+      if (al <= 0) continue;
+      uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
+      dst = blend565(dst, badgeCol, (uint8_t)(al * 255));
+    }
+  }
+
+  // 3. Progressive crisp checkmark stroke drawn left -> corner -> right.
+  if (el >= 70) {
+    const float cp = fminf(1.0f, (float)(el - 70) / 210.0f);
+    const float ax = CX - 10.5f * scale, ay = cyBadge + 0.5f * scale;
+    const float bx = CX - 2.5f * scale,  by = cyBadge + 8.5f * scale;
+    const float cx1 = CX + 11.5f * scale, cy1 = cyBadge - 8.5f * scale;
+    const float seg1 = fminf(1.0f, cp / 0.42f);
+    const float seg2 = cp > 0.42f ? (cp - 0.42f) / 0.58f : 0.0f;
+    const float p1x = ax + (bx - ax) * seg1, p1y = ay + (by - ay) * seg1;
+    const float p2x = bx + (cx1 - bx) * seg2, p2y = by + (cy1 - by) * seg2;
+    const float halfW = 2.4f * scale;
+    const int16_t ckBox = (int16_t)(16 * scale + 4);
+    for (int16_t y = (int16_t)cyBadge - ckBox; y <= (int16_t)cyBadge + ckBox; y++) {
+      if (y < 0 || y >= SCR_H) continue;
+      for (int16_t x = CX - ckBox; x <= CX + ckBox; x++) {
+        if (x < 0 || x >= SCR_W) continue;
+        float d = distSeg(x + 0.5f, y + 0.5f, ax, ay, p1x, p1y);
+        if (seg2 > 0) {
+          const float d2 = distSeg(x + 0.5f, y + 0.5f, bx, by, p2x, p2y);
+          if (d2 < d) d = d2;
+        }
+        const float al = fminf(1.0f, fmaxf(0.0f, halfW + 0.6f - d)) * fade;
+        if (al <= 0) continue;
+        uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
+        dst = blend565(dst, INK, (uint8_t)(al * 255));
+      }
+    }
+  }
+
+  // 4. Task title eases upward into place and fades smoothly in & out.
+  const float tp = el > 50 ? fminf(1.0f, (float)(el - 50) / 260.0f) : 0.0f;
+  const float tEase = 1.0f - (1.0f - tp) * (1.0f - tp);
+  const int16_t slideY = (int16_t)((1.0f - tEase) * 14.0f);
+  const uint8_t tAlpha = (uint8_t)(tEase * fade * 255);
+  if (tAlpha > 8) {
+    const uint16_t titleCol = blend565(BLACK, INK, tAlpha);
+    const uint16_t subCol = blend565(BLACK, MUTED, tAlpha);
+    txtWrappedFn(inter_title, ui.ghostTitle, innerChord, CY + 2 + slideY, 36, titleCol, 3);
+    if (ui.ghostN > 1) {
+      char more[24];
+      snprintf(more, sizeof(more), "and %u more", ui.ghostN - 1);
+      txtCenter(inter_body, more, CX, CY + 114 + slideY, subCol);
+    }
+  }
+}
+
+static void drawMoment(uint32_t startMs, uint32_t ms, uint16_t labelCol, const char *label, const char *title, uint8_t n) {
+  const float a = momentAlpha(startMs, ms);
+  if (a <= 0) return;
+  const uint8_t u = (uint8_t)(a * 255);
+  const float slide = (1.0f - fminf(1.0f, (float)(ms - startMs) / 220.0f));
+  const int16_t dy = (int16_t)(slide * slide * 10.0f);
+  txtCenter(inter_small, label, CX, CY - 60 + dy, blend565(BLACK, labelCol, u), 2);
+  txtWrappedFn(inter_title, title, innerChord, CY - 8 + dy, 36, blend565(BLACK, INK, u), 3);
   if (n > 1) {
     char more[24];
     snprintf(more, sizeof(more), "and %u more", n - 1);
-    txtCenter(inter_body, more, CX, CY + 106, MUTED);
+    txtCenter(inter_body, more, CX, CY + 106 + dy, blend565(BLACK, MUTED, u));
   }
 }
 
@@ -702,11 +831,12 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   drawStampPulse(s, ui, ms);
 
   if (faceGhosting(ui, ms)) {
-    drawMoment(s.accent, "JUST DONE", ui.ghostTitle, ui.ghostN);
+    drawRippleAt(ui.ghostAt, ms, s.accent);
+    drawDoneMoment(s, ui, ms);
     return;
   }
   if (faceLettingGo(ui, ms)) {
-    drawMoment(MUTED, "LET GO", ui.letGoTitle, ui.letGoN);
+    drawMoment(ui.letGoAt, ms, MUTED, "LET GO", ui.letGoTitle, ui.letGoN);
     drawRippleAt(ui.letGoAt, ms, MUTED, true);
     return;
   }
@@ -717,7 +847,7 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
       upper(ui.addWho, who, sizeof(who));
       snprintf(label, sizeof(label), "ADDED BY %s", who);
     }
-    drawMoment(s.accent, label, ui.addTitle, ui.addN);
+    drawMoment(ui.addAt, ms, s.accent, label, ui.addTitle, ui.addN);
     return;
   }
 
@@ -797,11 +927,11 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
     txtCenter(inter_title, sub, CX, CY + 36, INK);
   }
 
-  // Second notice: past due & due today accented (not red), grouped right under notice1.
+  // Second notice: overdue & due today accented (not red), grouped right under notice1.
   char notice2[48] = "";
   uint16_t col2 = MUTED;
-  if (pastDue && due) { snprintf(notice2, sizeof(notice2), "%u past due, %u due", pastDue, due); col2 = s.accent; }
-  else if (pastDue) { snprintf(notice2, sizeof(notice2), "%u past due", pastDue); col2 = s.accent; }
+  if (pastDue && due) { snprintf(notice2, sizeof(notice2), "%u overdue, %u due", pastDue, due); col2 = s.accent; }
+  else if (pastDue) { snprintf(notice2, sizeof(notice2), "%u overdue", pastDue); col2 = s.accent; }
   else if (due) { snprintf(notice2, sizeof(notice2), "%u due today", due); col2 = s.accent; }
   else if (stuck) { snprintf(notice2, sizeof(notice2), "%u need%s a look", stuck, stuck == 1 ? "s" : ""); col2 = STUCK; }
   else if (next[0]) {
@@ -864,7 +994,7 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
   else if (t.review) { strlcpy(meta, "Ready for review", sizeof(meta)); mcol = INK; }
   else if (t.working) { strlcpy(meta, "Agent working", sizeof(meta)); mcol = s.accent; }
   else if (t.waitingOn[0]) { snprintf(meta, sizeof(meta), "Waiting on %s", t.waitingOn); mcol = MUTED; }
-  else if (t.dueState == DUE_PAST) { snprintf(meta, sizeof(meta), "Past due (%s)", when); mcol = s.accent; }
+  else if (t.dueState == DUE_PAST) { snprintf(meta, sizeof(meta), "Overdue (%s)", when); mcol = s.accent; }
   else if (t.dueState == DUE_TODAY) { strlcpy(meta, "Due today", sizeof(meta)); mcol = s.accent; }
   else if (t.workedOnToday) { strlcpy(meta, "Worked on today", sizeof(meta)); mcol = s.accent; }
   else if (t.dueState == DUE_SOON && !t.stuck) {
@@ -1103,6 +1233,8 @@ static void softenMiddle(const Snapshot &s, const UiState &ui, uint32_t ms) {
   static uint8_t last = 0;
   static uint32_t at = 0;
   if (kind != last) { last = kind; at = ms ? ms : 1; }
+  // Witness moments (done / let go / added) run their own spring & fade curves.
+  if (kind == 12 || kind == 13 || kind == 14) return;
   if (!at || ms - at >= SOFT_MS) return;
   const uint8_t keep = (uint8_t)(255 * (ms - at) / SOFT_MS);
   uint16_t *fb = gfx->fb();

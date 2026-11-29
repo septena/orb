@@ -555,11 +555,15 @@ void loop() {
   }
 
   static uint32_t lastFrame = 0, wakeUntil = 0;
+  static bool wasBusy = false;
   if (in.touchBegan || in.aDown || in.bPressed) wakeUntil = ms + 15000;
   // Fast while a finger is down or something breathes/animates; slow at rest.
   const bool busy = in.touchDown || in.aDown || ui.hold > 0 || ui.completedAt || faceMoving(ui, ms) ||
                     (ui.refreshAt && ms - ui.refreshAt < 1600) || snap.reviewN || snap.workingCount;
-  const uint32_t frameMs = busy ? 33 : 250;
+  // Render immediately when waking from idle so short spring pops never drop their first frames.
+  const bool waking = busy && !wasBusy;
+  wasBusy = busy;
+  const uint32_t frameMs = waking ? 0 : (busy ? 33 : 250);
   if (ms - lastFrame < frameMs) { delay(4); return; }
   lastFrame = ms;
 
