@@ -1,3 +1,6 @@
+// Drawing the orb. Every screen is a function of the snapshot and the UI
+// state; nothing here talks to the network.
+//
 // The ring is drawn per pixel from a table built once at boot: every pixel in
 // the band around the ring, with its angle and radius. Each frame looks the
 // angle up in a segment table and the radius in the bands below, which gives
@@ -24,24 +27,20 @@ static const uint16_t FAINT = rgb(0x5E, 0x5C, 0x58);
 static const uint16_t OPEN = rgb(0x4A, 0x49, 0x46);
 static const uint16_t TRACK = rgb(0x2A, 0x2A, 0x28);
 static const uint16_t STUCK = rgb(0xE0, 0xA3, 0x3A);
-// Semantic colors, from the registry's DESIGN_TOKENS (dark appearance):
-// overdueRed = systemRed for overdue and due today (the apps use it for both),
-// systemYellow for starred.
+// Semantic colors from DESIGN_TOKENS (dark appearance):
 static const uint16_t OVERDUE = rgb(0xFF, 0x45, 0x3A);
 static const uint16_t STARRED = rgb(0xFF, 0xD6, 0x0A);
 
 static const int16_t CX = SCR_W / 2, CY = SCR_H / 2;
 // Bands, in px from the center.
-static const float RING_IN = 185, RING_OUT = 215;     // the task ring
-static const float HOLLOW = 3.0f;                      // open-task outline width
-static const float DUE_IN = 176.5f, DUE_OUT = 180;     // deadline line, just inside the ring
-static const int DUE_SOON_DAYS = 7;
-static const float SEL_IN = 221, SEL_OUT = 226;       // selection mark
-static const float MARK_R = (RING_IN + RING_OUT) / 2, MARK_DOT = 4.5f;  // marks sit on the segment
-static const float PROG_IN = 150, PROG_OUT = 156;     // hold-to-complete
+static const float RING_IN = 185, RING_OUT = 215;       // the task / timer ring
+static const float HOLLOW = 3.0f;                       // open-task outline width
+static const float DUE_IN = 176.5f, DUE_OUT = 180;      // deadline line, just inside the ring
+static const float SEL_IN = 221, SEL_OUT = 226;         // selection mark
+static const float MARK_R = (RING_IN + RING_OUT) / 2, MARK_DOT = 4.5f;
+static const float PROG_IN = 150, PROG_OUT = 156;       // hold-to-act progress ring
 static const float BAND_IN = PROG_IN - 2, BAND_OUT = SEL_OUT + 2;
-
-enum Due : uint8_t { DUE_NONE = 0, DUE_SOON, DUE_TODAY, DUE_OVER };
+static const uint8_t HEAVY_RING_THRESHOLD = 20;         // #22: proportional arc above 20 tasks
 
 struct RingPx {
   uint32_t idx;    // framebuffer index
@@ -82,13 +81,9 @@ void faceBegin() {
 
 // ---------------- Layout ----------------
 
-// How wide each slot is, 0..1, while one opens. Only drawTodayRing sets it;
-// touch always uses the equal slots.
 static float slotW[MAX_TASKS];
 static bool slotsMoving = false;
 
-// Equal slots with equal gaps, starting at the top. A slot that is opening
-// takes its share as it grows and the others make room.
 static void layout(uint8_t n, float *a0, float *a1) {
   if (!n) return;
   const float gap = n > 24 ? 0.004f : 0.008f;
@@ -131,9 +126,14 @@ bool faceInCenter(int16_t x, int16_t y) { return faceRadius(x, y) < RING_IN - 30
 
 int16_t faceSegmentAt(uint8_t n, int16_t x, int16_t y) {
   if (!n) return -1;
+  const float t = angleOf(x - CX, y - CY) / 65536.0f;
+  if (n > HEAVY_RING_THRESHOLD) {
+    int16_t idx = (int16_t)(t * n);
+    if (idx >= n) idx = n - 1;
+    return idx;
+  }
   float a0[MAX_TASKS], a1[MAX_TASKS];
   layout(n, a0, a1);
-  const float t = angleOf(x - CX, y - CY) / 65536.0f;
   int16_t best = -1;
   float bestD = 2;
   for (uint8_t i = 0; i < n; i++) {
@@ -144,7 +144,7 @@ int16_t faceSegmentAt(uint8_t n, int16_t x, int16_t y) {
   return best;
 }
 
-// ---------------- Drawing ----------------
+// ---------------- Drawing primitives ----------------
 
 static float easeInOut(float x) { return x < 0.5f ? 2 * x * x : 1 - powf(-2 * x + 2, 2) / 2; }
 
@@ -155,40 +155,18 @@ static inline uint8_t edgeAlpha(float r, float in, float out) {
   return (uint8_t)(a * 255);
 }
 
-// An advent calendar: an open task is an empty outline, a done task is a
-// filled slot in the user's accent. The outline says what kind of open:
-// accent for a filed task, grey for the Inbox, amber when stuck 7+ days.
-// Review is a white fill, breathing, because it waits for the user.
+// Color of one Today segment (server-decided flags only; no local thresholds).
 static uint16_t segColor(const Snapshot &s, const OrbTask &t) {
   if (t.done) return s.accent;
   if (t.review) return INK;
+  if (t.waitingOn[0]) return MUTED;     // #28: delegated to a person
   if (t.inbox) return MUTED;
-  if (t.days >= 7) return STUCK;
+  if (t.stuck) return STUCK;            // server-decided stuck (#21)
   return s.accent;
 }
 
 static bool segHollow(const OrbTask &t) { return !t.done && !t.review; }
 
-// Days since 1970-01-01 of a "YYYY-MM-DD", or INT32_MIN.
-static int32_t dayNumber(const char *ymd) {
-  int y, m, d;
-  if (sscanf(ymd, "%d-%d-%d", &y, &m, &d) != 3) return INT32_MIN;
-  y -= m <= 2;
-  const int era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400;
-  const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
-  return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
-}
-
-// Where the deadline stands against the server's today.
-static Due dueOf(const Snapshot &s, const OrbTask &t) {
-  if (t.done || !t.deadline[0] || !s.today[0]) return DUE_NONE;
-  const int32_t d = dayNumber(t.deadline), now = dayNumber(s.today);
-  if (d == INT32_MIN || now == INT32_MIN) return DUE_NONE;
-  return d < now ? DUE_OVER : d == now ? DUE_TODAY : d - now <= DUE_SOON_DAYS ? DUE_SOON : DUE_NONE;
-}
-
-// A five-point star (outer radius r), point up, anti-aliased by 4x4
-// supersampling. Ray casting against its ten-corner outline.
 static void drawStar(float cx, float cy, float r, uint16_t col) {
   float vx[10], vy[10];
   for (uint8_t i = 0; i < 10; i++) {
@@ -220,29 +198,38 @@ static void drawStar(float cx, float cy, float r, uint16_t col) {
   }
 }
 
-// How one ring segment looks. Every screen builds these and drawRing draws.
 struct SegStyle {
   uint16_t color;
-  bool hollow;          // an empty box (open); otherwise filled
-  float fill;           // hollow only: fill from the inner edge, 0..1
-  bool breathe;         // Review: the fill pulses
-  bool star;            // the mark is a star, not a dot
+  bool hollow;          // empty outline (open); otherwise filled
+  float fill;           // hollow only: fill from inner edge, 0..1 (Week, fill anim, #27 workedOnToday)
+  bool breathe;         // Review: white fill breathes
+  bool working;         // #25: active agent claim: calm slow accent breath
+  bool star;            // mark is a star, not a dot
   uint16_t mark;        // mark color, 0 = none
   uint16_t due;         // deadline line color, 0 = none
-  float dueLen;         // its share of the slot's width
-  bool pin;             // the task to do now: the selection mark, nothing dimmed
+  float dueLen;         // share of the slot's width
 };
 
 static SegStyle styleOf(const Snapshot &s, const OrbTask &t) {
-  SegStyle st = {segColor(s, t), segHollow(t), 0, t.review && !t.done, true, 0, 0, 0, false};
+  SegStyle st = {
+      segColor(s, t),
+      segHollow(t),
+      (!t.done && !t.review && t.workedOnToday) ? 0.24f : 0.0f,  // #27: quiet worked-on mark
+      t.review && !t.done,
+      t.working && !t.done && !t.review,                         // #25: active agent working
+      true,
+      0,
+      0,
+      0,
+  };
   if (t.starred && !t.done) st.mark = STARRED;
-  // The line grows as the deadline nears: grey and short this week, red and
-  // longer today, the whole slot once it is overdue.
-  switch (dueOf(s, t)) {
-    case DUE_SOON: st.due = MUTED; st.dueLen = 0.3f; break;
-    case DUE_TODAY: st.due = OVERDUE; st.dueLen = 0.55f; break;
-    case DUE_OVER: st.due = OVERDUE; st.dueLen = 1; break;
-    default: break;
+  if (!t.done) {
+    switch (t.dueState) {
+      case DUE_SOON: st.due = MUTED; st.dueLen = 0.3f; break;
+      case DUE_TODAY: st.due = OVERDUE; st.dueLen = 0.55f; break;
+      case DUE_PAST: st.due = OVERDUE; st.dueLen = 1.0f; break;
+      default: break;
+    }
   }
   return st;
 }
@@ -267,8 +254,6 @@ static void drawMark(float mx, float my, bool star, uint16_t c) {
   }
 }
 
-// sel >= 0 marks that segment and dims the others. progress >= 0 draws the
-// hold ring inside, filled to that fraction.
 static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress, uint16_t progCol,
                      uint32_t ms) {
   if (!px) return;
@@ -277,9 +262,11 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
   const bool dim = sel >= 0;
   uint16_t colors[MAX_TASKS];
   const float breath = 0.6f + 0.4f * (0.5f + 0.5f * sinf(ms / 600.0f));
+  const float workBreath = 0.48f + 0.52f * (0.5f + 0.5f * sinf(ms / 1100.0f));
   for (uint8_t i = 0; i < n; i++) {
     uint16_t c = st[i].color;
     if (st[i].breathe) c = blend565(BLACK, c, (uint8_t)(breath * 200));
+    else if (st[i].working) c = blend565(BLACK, c, (uint8_t)(workBreath * 255));
     if (dim && i != sel) c = blend565(BLACK, c, 90);
     colors[i] = c;
   }
@@ -292,7 +279,6 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
     if (r >= RING_IN - 1 && r <= RING_OUT + 1) {
       const int8_t seg = segAt[p.ang * BUCKETS >> 16];
       if (seg < 0 || seg >= n) continue;
-      // Distance in px from the segment's two radial sides, along the arc.
       const float turn = p.ang / 65536.0f;
       const float arc = 2 * (float)M_PI * r;
       const float dS = (turn - a0[seg]) * arc, dE = (a1[seg] - turn) * arc;
@@ -300,7 +286,6 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
       const uint8_t aA = edgeAlpha(dS < dE ? dS : dE, 0, 1e6f);
       uint8_t a = aR < aA ? aR : aA;
       if (st[seg].hollow) {
-        // An empty box: all four sides, like a checkbox.
         uint8_t o = edgeAlpha(r, RING_IN, RING_IN + HOLLOW);
         const uint8_t o2 = edgeAlpha(r, RING_OUT - HOLLOW, RING_OUT);
         const uint8_t o3 = edgeAlpha(dS, 0, HOLLOW);
@@ -308,7 +293,6 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
         if (o2 > o) o = o2;
         if (o3 > o) o = o3;
         if (o4 > o) o = o4;
-        // Week: part of the box fills from the inside out.
         if (st[seg].fill > 0) {
           const float top = RING_IN + st[seg].fill * (RING_OUT - RING_IN);
           const uint8_t f = edgeAlpha(r, RING_IN, top);
@@ -330,7 +314,7 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
       if (a) fb[p.idx] = blend565(fb[p.idx], c, a);
     } else if (r >= SEL_IN - 1 && r <= SEL_OUT + 1) {
       const int8_t seg = segAt[p.ang * BUCKETS >> 16];
-      if (seg < 0 || seg >= n || (sel >= 0 ? seg != sel : !st[seg].pin)) continue;
+      if (seg < 0 || seg >= n || sel < 0 || seg != sel) continue;
       const uint8_t a = edgeAlpha(r, SEL_IN, SEL_OUT);
       if (a) fb[p.idx] = blend565(fb[p.idx], INK, a);
     } else if (progress >= 0 && r >= PROG_IN - 1 && r <= PROG_OUT + 1) {
@@ -340,7 +324,6 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
       fb[p.idx] = blend565(fb[p.idx], c, a);
     }
   }
-  // Marks sit on the segment: a star or a dot, over a black halo.
   for (uint8_t i = 0; i < n; i++) {
     if (!st[i].mark) continue;
     uint16_t c = st[i].mark;
@@ -348,6 +331,90 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
     const float t = (a0[i] + a1[i]) / 2 * 2 * (float)M_PI;
     drawMark(CX + sinf(t) * MARK_R, CY - cosf(t) * MARK_R, st[i].star, c);
   }
+}
+
+// #22: Proportional calm arc when Today has > 20 tasks (no sliver clutter).
+static void drawHeavyTodayRing(const Snapshot &s, int16_t sel, float progress, uint32_t ms) {
+  if (!px || !s.count) return;
+  uint8_t doneN = 0;
+  for (uint8_t i = 0; i < s.count; i++) if (s.tasks[i].done) doneN++;
+  const float doneShare = (float)doneN / (float)s.count;
+  const uint16_t doneAng = (uint16_t)(fminf(doneShare, 0.9999f) * 65536.0f);
+  const uint16_t progAng = (uint16_t)(fminf(progress > 0 ? progress : 0, 0.9999f) * 65536.0f);
+  const float selCenter = sel >= 0 ? ((float)sel + 0.5f) / (float)s.count : -1.0f;
+  const float selHalf = 0.015f;
+  const uint16_t fillCol = sel >= 0 ? blend565(BLACK, s.accent, 110) : s.accent;
+  const uint16_t trackCol = sel >= 0 ? blend565(BLACK, OPEN, 110) : OPEN;
+  uint16_t *fb = gfx->fb();
+
+  for (uint32_t k = 0; k < pxCount; k++) {
+    const RingPx &p = px[k];
+    const float r = p.r16 / 16.0f;
+    if (r >= RING_IN - 1 && r <= RING_OUT + 1) {
+      const uint8_t a = edgeAlpha(r, RING_IN, RING_OUT);
+      if (!a) continue;
+      if (doneN > 0 && (doneN == s.count || p.ang <= doneAng)) {
+        fb[p.idx] = blend565(fb[p.idx], fillCol, a);
+      } else {
+        // Quiet hollow outer/inner track for the remaining share.
+        uint8_t o = edgeAlpha(r, RING_IN, RING_IN + HOLLOW);
+        const uint8_t o2 = edgeAlpha(r, RING_OUT - HOLLOW, RING_OUT);
+        if (o2 > o) o = o2;
+        if (o) fb[p.idx] = blend565(fb[p.idx], trackCol, o < a ? o : a);
+      }
+    } else if (sel >= 0 && r >= SEL_IN - 1 && r <= SEL_OUT + 1) {
+      const float turn = p.ang / 65536.0f;
+      float d = fabsf(turn - selCenter);
+      if (d > 0.5f) d = 1.0f - d;
+      if (d <= selHalf) {
+        const uint8_t a = edgeAlpha(r, SEL_IN, SEL_OUT);
+        if (a) fb[p.idx] = blend565(fb[p.idx], INK, a);
+      }
+    } else if (progress >= 0 && r >= PROG_IN - 1 && r <= PROG_OUT + 1) {
+      const uint8_t a = edgeAlpha(r, PROG_IN, PROG_OUT);
+      if (!a) continue;
+      const uint16_t c = (progress > 0 && p.ang <= progAng) ? s.accent : TRACK;
+      fb[p.idx] = blend565(fb[p.idx], c, a);
+    }
+  }
+  // Quiet positional markers for items waiting on you, actively working, or due today.
+  const float breath = 0.6f + 0.4f * (0.5f + 0.5f * sinf(ms / 600.0f));
+  const float wBreath = 0.5f + 0.5f * (0.5f + 0.5f * sinf(ms / 1100.0f));
+  for (uint8_t i = 0; i < s.count; i++) {
+    const OrbTask &t = s.tasks[i];
+    if (t.done) continue;
+    uint16_t col = 0;
+    if (t.review) col = blend565(BLACK, INK, (uint8_t)(breath * 230));
+    else if (t.working) col = blend565(BLACK, s.accent, (uint8_t)(wBreath * 230));
+    else if (t.dueState == DUE_TODAY || t.dueState == DUE_PAST) col = OVERDUE;
+    if (!col) continue;
+    const float ang = ((float)i + 0.5f) / (float)s.count * 2 * (float)M_PI;
+    drawMark(CX + sinf(ang) * MARK_R, CY - cosf(ang) * MARK_R, false, col);
+  }
+}
+
+// #18: Continuous timer ring during an active Do.
+static void drawDoRing(const Snapshot &s, float share, float progress, uint32_t ms) {
+  if (!px) return;
+  const uint16_t fillAng = (uint16_t)(fminf(fmaxf(share, 0.0f), 0.9999f) * 65536.0f);
+  const uint16_t progAng = (uint16_t)(fminf(progress > 0 ? progress : 0, 0.9999f) * 65536.0f);
+  uint16_t *fb = gfx->fb();
+  for (uint32_t k = 0; k < pxCount; k++) {
+    const RingPx &p = px[k];
+    const float r = p.r16 / 16.0f;
+    if (r >= RING_IN - 1 && r <= RING_OUT + 1) {
+      const uint8_t a = edgeAlpha(r, RING_IN, RING_OUT);
+      if (!a) continue;
+      const bool filled = share >= 0.999f || (share > 0.001f && p.ang <= fillAng);
+      fb[p.idx] = blend565(fb[p.idx], filled ? s.accent : TRACK, a);
+    } else if (progress >= 0 && r >= PROG_IN - 1 && r <= PROG_OUT + 1) {
+      const uint8_t a = edgeAlpha(r, PROG_IN, PROG_OUT);
+      if (!a) continue;
+      const uint16_t c = (progress > 0 && p.ang <= progAng) ? s.accent : TRACK;
+      fb[p.idx] = blend565(fb[p.idx], c, a);
+    }
+  }
+  (void)ms;
 }
 
 // A slot fills in the app's check pop time (src/motion.h, from the septena
@@ -360,6 +427,10 @@ static bool among(const char (*ids)[16], uint8_t n, const char *id) {
 }
 
 static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, float progress, uint32_t ms) {
+  if (s.count > HEAVY_RING_THRESHOLD) {
+    drawHeavyTodayRing(s, sel, progress, ms);
+    return;
+  }
   static SegStyle st[MAX_TASKS];
   const bool growing = ui.growAt && ms - ui.growAt < GROW_MS;
   const bool filling = ui.fillAt && ms - ui.fillAt < FILL_MS;
@@ -369,10 +440,9 @@ static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, flo
     const OrbTask &t = s.tasks[i];
     st[i] = styleOf(s, t);
     if (filling && t.done && among(ui.fillIds, ui.fillN, t.id)) {
-      st[i].hollow = true;      // the box fills from the inner edge out
+      st[i].hollow = true;
       st[i].fill = f;
     }
-    st[i].pin = ui.pinId[0] && !t.done && strcmp(t.id, ui.pinId) == 0;
     slotW[i] = growing && among(ui.growIds, ui.growN, t.id) ? g : 1;
   }
   slotsMoving = growing;
@@ -380,21 +450,19 @@ static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, flo
   slotsMoving = false;
 }
 
-// A hand-off arrives: one thin circle opens across the ring and fades, the
-// app's ripple.
-static void drawRipple(const UiState &ui, uint32_t ms) {
-  const float p = (float)(ms - ui.cardAt) / 1100.0f;
-  if (!ui.cardAt || p >= 1 || !px) return;
+// One thin circle opening across the ring and fading (arrival or Do planned end).
+static void drawRippleAt(uint32_t startMs, uint32_t ms, uint16_t col, bool inward = false) {
+  const float p = (float)(ms - startMs) / 1100.0f;
+  if (!startMs || p >= 1 || !px) return;
   const float ease = 1 - (1 - p) * (1 - p);
-  const float rad = BAND_IN + ease * (BAND_OUT - BAND_IN);
+  const float rad = inward ? BAND_OUT - ease * (BAND_OUT - BAND_IN) : BAND_IN + ease * (BAND_OUT - BAND_IN);
   uint16_t *fb = gfx->fb();
   for (uint32_t k = 0; k < pxCount; k++) {
     const float al = fminf(1, 2.5f - fabsf(px[k].r16 / 16.0f - rad)) * (1 - p);
-    if (al > 0) fb[px[k].idx] = blend565(fb[px[k].idx], INK, (uint8_t)(al * 255));
+    if (al > 0) fb[px[k].idx] = blend565(fb[px[k].idx], col, (uint8_t)(al * 255));
   }
 }
 
-// Four dots at the bottom: which screen this is.
 static void drawPager(View v) {
   for (uint8_t i = 0; i < VIEW_COUNT; i++) {
     const float x = CX + (i - (VIEW_COUNT - 1) / 2.0f) * 14, y = CY + 172;
@@ -410,8 +478,6 @@ static void drawPager(View v) {
   }
 }
 
-// The width a line may use at this baseline: the chord of a circle a little
-// inside the ring.
 static int16_t innerChord(int16_t baseline, int16_t *xLeft) {
   const float r = RING_IN - 34;
   const float dy = fabsf(baseline - 8 - CY);
@@ -434,6 +500,18 @@ static void clockText(char *out, size_t cap) {
   strftime(out, cap, "%H:%M", &t);
 }
 
+// #24: Evening Done-first window from dailyReviewTime until quietHours.from.
+static bool isEvening(const Snapshot &s) {
+  const time_t now = time(nullptr);
+  if (now < 1700000000) return false;
+  struct tm t;
+  localtime_r(&now, &t);
+  const int curMin = t.tm_hour * 60 + t.tm_min;
+  const int revMin = s.dailyReviewH * 60 + s.dailyReviewM;
+  const int quietMin = s.quietFromH * 60;
+  return curMin >= revMin && curMin < quietMin;
+}
+
 static void drawStatusLine(const Snapshot &s, const UiState &ui, uint32_t ms) {
   char line[72] = "";
   uint16_t col = FAINT;
@@ -448,6 +526,14 @@ bool faceGhosting(const UiState &ui, uint32_t ms) {
   return ui.ghostAt && ms - ui.ghostAt < GHOST_MS;
 }
 
+bool faceLettingGo(const UiState &ui, uint32_t ms) {
+  return ui.letGoAt && ms - ui.letGoAt < GHOST_MS;
+}
+
+bool faceAdding(const UiState &ui, uint32_t ms) {
+  return ui.addAt && ms - ui.addAt < GHOST_MS;
+}
+
 // The app's stamp ring on each slot that just filled, done here or on
 // another device: one ring opening from the slot, from ringFromScale to
 // ringToScale of STAMP_R at ringOpacity, ease-out over pulseRingMs
@@ -459,7 +545,7 @@ static bool stamping(const UiState &ui, uint32_t ms) {
 }
 
 static void drawStampPulse(const Snapshot &s, const UiState &ui, uint32_t ms) {
-  if (!stamping(ui, ms)) return;
+  if (!stamping(ui, ms) || s.count > HEAVY_RING_THRESHOLD) return;
   const float p = (float)(ms - ui.fillAt) / MOTION_PULSE_RING_MS;
   float a0[MAX_TASKS], a1[MAX_TASKS];
   layout(s.count, a0, a1);
@@ -488,13 +574,8 @@ static void drawStampPulse(const Snapshot &s, const UiState &ui, uint32_t ms) {
     }
 }
 
-bool faceAdding(const UiState &ui, uint32_t ms) {
-  return ui.addAt && ms - ui.addAt < GHOST_MS;
-}
-
-// The middle for a moment: something happened on another device.
-static void drawMoment(const Snapshot &s, const char *label, const char *title, uint8_t n) {
-  txtCenter(inter_small, label, CX, CY - 60, s.accent, 2);
+static void drawMoment(uint16_t labelCol, const char *label, const char *title, uint8_t n) {
+  txtCenter(inter_small, label, CX, CY - 60, labelCol, 2);
   txtWrappedFn(inter_title, title, innerChord, CY - 8, 36, INK, 3);
   if (n > 1) {
     char more[24];
@@ -503,7 +584,6 @@ static void drawMoment(const Snapshot &s, const char *label, const char *title, 
   }
 }
 
-// How many of each kind wait, anywhere, less the ones just handled here.
 static void waitingCounts(const Snapshot &s, uint8_t *reviews, uint8_t *questions) {
   *reviews = s.reviewCount;
   *questions = s.questionCount;
@@ -514,9 +594,7 @@ static void waitingCounts(const Snapshot &s, uint8_t *reviews, uint8_t *question
   }
 }
 
-// The app's agent prompt (septena docs/AGENT_PROMPT_SPEC.md): a kicker, the
-// question, then the choices as a vertical list. Accept comes first, Send back
-// second. A tap picks a row; a hold confirms it.
+// Choice pills (Review choices & active Do menu).
 static const int16_t ROW_H = 34, ROW_GAP = 6;
 
 uint8_t faceChoiceCount(const ReviewItem &r) { return r.question ? r.optionN : 2; }
@@ -525,8 +603,8 @@ static int16_t rowsTop(const ReviewItem &r) {
   return r.question ? CY + 96 - (int16_t)faceChoiceCount(r) * (ROW_H + ROW_GAP) + ROW_GAP : CY + 28;
 }
 
-static void rowBox(const ReviewItem &r, uint8_t i, int16_t *x, int16_t *y, int16_t *w) {
-  *y = rowsTop(r) + i * (ROW_H + ROW_GAP);
+static void pillBox(int16_t topY, uint8_t i, int16_t *x, int16_t *y, int16_t *w) {
+  *y = topY + i * (ROW_H + ROW_GAP);
   const float inner = RING_IN - 16;
   const float far = fmaxf(fabsf(*y - CY), fabsf(*y + ROW_H - CY));
   const float half = far < inner ? sqrtf(inner * inner - far * far) : 60;
@@ -535,22 +613,26 @@ static void rowBox(const ReviewItem &r, uint8_t i, int16_t *x, int16_t *y, int16
 }
 
 int8_t faceChoiceAt(const ReviewItem &r, int16_t tx, int16_t ty) {
+  const int16_t topY = rowsTop(r);
   for (uint8_t i = 0; i < faceChoiceCount(r); i++) {
     int16_t x, y, w;
-    rowBox(r, i, &x, &y, &w);
+    pillBox(topY, i, &x, &y, &w);
     if (tx >= x - 8 && tx < x + w + 8 && ty >= y - ROW_GAP / 2 && ty < y + ROW_H + ROW_GAP / 2) return i;
   }
   return -1;
 }
 
-int16_t facePinned(const Snapshot &s, const UiState &ui) {
-  if (!ui.pinId[0]) return -1;
-  for (uint8_t i = 0; i < s.count; i++)
-    if (!s.tasks[i].done && strcmp(s.tasks[i].id, ui.pinId) == 0) return i;
+static const int16_t DO_MENU_TOP = CY + 28;
+
+int8_t faceDoMenuAt(int16_t tx, int16_t ty) {
+  for (uint8_t i = 0; i < 2; i++) {
+    int16_t x, y, w;
+    pillBox(DO_MENU_TOP, i, &x, &y, &w);
+    if (tx >= x - 8 && tx < x + w + 8 && ty >= y - ROW_GAP / 2 && ty < y + ROW_H + ROW_GAP / 2) return i;
+  }
   return -1;
 }
 
-// A pill, filled to a share of its width (the hold), over a faint body.
 static void drawPill(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t body, uint8_t bodyA,
                      uint16_t fill, float share) {
   uint16_t *fb = gfx->fb();
@@ -568,9 +650,10 @@ static void drawPill(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t body, 
 
 static void drawChoices(const Snapshot &s, const ReviewItem &r, int8_t pick, float hold) {
   static const char *const REVIEW_ROWS[] = {"Accept", "Send back"};
+  const int16_t topY = rowsTop(r);
   for (uint8_t i = 0; i < faceChoiceCount(r); i++) {
     int16_t x, y, w;
-    rowBox(r, i, &x, &y, &w);
+    pillBox(topY, i, &x, &y, &w);
     const bool on = i == pick;
     drawPill(x, y, w, ROW_H, on ? s.accent : INK, on ? 90 : 34, s.accent, on ? hold : 0);
     const char *text = r.question ? r.options[i] : REVIEW_ROWS[i];
@@ -591,15 +674,80 @@ static const ReviewItem *cardItem(const Snapshot &s, const UiState &ui) {
 
 static void drawItem(const Snapshot &s, const char *label, const OrbTask &t, const char *note,
                      const char *holdHint, const char *doneHint, float hold);
-
 static void dayName(const char *ymd, char *out, size_t cap);
+
+// #18: Active Do screen (DO_SPEC §7.1).
+static void drawDo(const Snapshot &s, const UiState &ui, uint32_t ms) {
+  const DoingState &d = s.doing;
+  const int64_t nowEpoch = (int64_t)time(nullptr) + d.clockSkewSec;
+  int64_t elapsed = d.startedEpoch > 0 && nowEpoch > d.startedEpoch ? nowEpoch - d.startedEpoch : 0;
+
+  float share = 0.0f;
+  char timeStr[24] = "";
+  if (d.plannedMinutes > 0) {
+    const int64_t totalSec = (int64_t)d.plannedMinutes * 60LL;
+    if (elapsed < totalSec) {
+      share = 1.0f - (float)elapsed / (float)totalSec;
+      const uint32_t remMin = (uint32_t)((totalSec - elapsed + 59) / 60);
+      if (remMin >= 60) snprintf(timeStr, sizeof(timeStr), "%uh %02um left", remMin / 60, remMin % 60);
+      else snprintf(timeStr, sizeof(timeStr), "%um left", remMin);
+    } else {
+      share = 0.0f;
+      const uint32_t min = (uint32_t)(elapsed / 60);
+      if (min >= 60) snprintf(timeStr, sizeof(timeStr), "%uh %02um", min / 60, min % 60);
+      else snprintf(timeStr, sizeof(timeStr), "%um", min);
+    }
+  } else {
+    share = (float)(elapsed % 3600) / 3600.0f;
+    const uint32_t min = (uint32_t)(elapsed / 60);
+    if (min >= 60) snprintf(timeStr, sizeof(timeStr), "%uh %02um", min / 60, min % 60);
+    else snprintf(timeStr, sizeof(timeStr), "%um", min);
+  }
+
+  drawDoRing(s, share, ui.hold > 0 ? ui.hold : -1.0f, ms);
+  if (ui.doPulseAt) drawRippleAt(ui.doPulseAt, ms, s.accent);
+
+  uint8_t reviews, questions;
+  waitingCounts(s, &reviews, &questions);
+  if (reviews || questions) {
+    char need[28];
+    if (!questions) snprintf(need, sizeof(need), "%u to review", reviews);
+    else if (!reviews) snprintf(need, sizeof(need), "%u question%s", questions, questions == 1 ? "" : "s");
+    else snprintf(need, sizeof(need), "%u need you", reviews + questions);
+    txtCenter(inter_body, need, CX, CY - 132, MUTED);
+  }
+
+  if (ui.doMenu) {
+    txtCenter(inter_small, "DOING", CX, CY - 96, s.accent, 2);
+    txtWrappedFn(inter_title, d.title, innerChord, CY - 54, 34, INK, 2);
+    static const char *const ROWS[] = {"Stop for now", "Keep going"};
+    for (uint8_t i = 0; i < 2; i++) {
+      int16_t x, y, w;
+      pillBox(DO_MENU_TOP, i, &x, &y, &w);
+      drawPill(x, y, w, ROW_H, i == 0 ? s.accent : INK, i == 0 ? 75 : 34, s.accent, 0);
+      txtCenter(inter_body, ROWS[i], CX, y + 23, INK);
+    }
+    drawStatusLine(s, ui, ms);
+    return;
+  }
+
+  char clock[8];
+  clockText(clock, sizeof(clock));
+  txtCenter(inter_small, clock, CX, CY - 100, FAINT, 1);
+  txtCenter(inter_small, ui.hold > 0 ? "KEEP HOLDING" : "DOING", CX, CY - 72, s.accent, 2);
+  txtWrappedFn(inter_title, d.title, innerChord, CY - 24, 36, INK, 3);
+  txtCenter(inter_title, timeStr, CX, CY + 92, MUTED);
+  txtCenter(inter_small, ui.hold > 0 ? "Release to cancel" : "Hold to finish  \xC2\xB7  Tap to stop",
+            CX, CY + 126, ui.hold > 0 ? s.accent : FAINT, 1);
+  drawStatusLine(s, ui, ms);
+}
 
 static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (const ReviewItem *r = cardItem(s, ui)) {
     drawTodayRing(s, ui, -1, !r->t.done && ui.hold > 0 ? ui.hold : -1, ms);
-    drawRipple(ui, ms);
+    drawRippleAt(ui.cardAt, ms, INK);
     if (r->question) {
-      OrbTask asked = r->t;       // the question is the title, the task its note
+      OrbTask asked = r->t;
       strlcpy(asked.title, r->note, sizeof(asked.title));
       drawItem(s, "YOUR AGENT ASKS", asked, r->t.title, "Tap to answer", "Answered", 0);
     } else {
@@ -613,11 +761,22 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
     }
     return;
   }
-  const int16_t pinned = facePinned(s, ui);
-  drawTodayRing(s, ui, -1, pinned >= 0 && ui.hold > 0 ? ui.hold : -1, ms);
+  // #18: Active Do takes over the home face.
+  if (s.doing.active) {
+    drawDo(s, ui, ms);
+    return;
+  }
+
+  drawTodayRing(s, ui, -1, -1, ms);
   drawStampPulse(s, ui, ms);
+
   if (faceGhosting(ui, ms)) {
-    drawMoment(s, "JUST DONE", ui.ghostTitle, ui.ghostN);
+    drawMoment(s.accent, "JUST DONE", ui.ghostTitle, ui.ghostN);
+    return;
+  }
+  if (faceLettingGo(ui, ms)) {
+    drawMoment(MUTED, "LET GO", ui.letGoTitle, ui.letGoN);
+    drawRippleAt(ui.letGoAt, ms, MUTED, true);
     return;
   }
   if (faceAdding(ui, ms)) {
@@ -627,10 +786,11 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
       upper(ui.addWho, who, sizeof(who));
       snprintf(label, sizeof(label), "ADDED BY %s", who);
     }
-    drawMoment(s, label, ui.addTitle, ui.addN);
+    drawMoment(s.accent, label, ui.addTitle, ui.addN);
     return;
   }
-  // What waits for the user has its own line, whatever else is due.
+
+  // Top ambient line: human gate first, else quiet background agent work (#25).
   uint8_t reviews, questions;
   waitingCounts(s, &reviews, &questions);
   if (reviews || questions) {
@@ -639,57 +799,82 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
     else if (!reviews) snprintf(need, sizeof(need), "%u question%s", questions, questions == 1 ? "" : "s");
     else snprintf(need, sizeof(need), "%u need you", reviews + questions);
     txtCenter(inter_body, need, CX, CY - 132, INK);
+  } else if (s.workingCount > 0) {
+    char wk[28];
+    snprintf(wk, sizeof(wk), "%u agent%s working", s.workingCount, s.workingCount == 1 ? "" : "s");
+    txtCenter(inter_body, wk, CX, CY - 132, MUTED);
   }
+
   char clock[8];
   clockText(clock, sizeof(clock));
   txtCenter(inter_title, clock, CX, CY - 96, MUTED);
+
   if (!s.fetchedMs) {
     txtCenter(inter_title, "Septena", CX, CY + 30, MUTED);
     drawStatusLine(s, ui, ms);
     return;
   }
-  uint8_t open = 0, stuck = 0, overdue = 0, due = 0;
-  char next[11] = "";          // the nearest deadline this week
+
+  uint8_t open = 0, stuck = 0, pastDue = 0, due = 0;
+  char next[11] = "";
   for (uint8_t i = 0; i < s.count; i++) {
     const OrbTask &t = s.tasks[i];
     if (t.done) continue;
     open++;
-    if (t.days >= 7) stuck++;
-    const Due d = dueOf(s, t);
-    if (d == DUE_OVER) overdue++;
-    if (d == DUE_TODAY) due++;
-    if (d == DUE_SOON && (!next[0] || strcmp(t.deadline, next) < 0)) strlcpy(next, t.deadline, sizeof(next));
+    if (t.stuck) stuck++;
+    if (t.dueState == DUE_PAST) pastDue++;
+    else if (t.dueState == DUE_TODAY) due++;
+    else if (t.dueState == DUE_SOON && t.deadline[0] && (!next[0] || strcmp(t.deadline, next) < 0))
+      strlcpy(next, t.deadline, sizeof(next));
   }
+
+  // #23: Settled day-cleared face with quiet summary of what moved (never "0 done").
   if (!s.count || !open) {
-    txtCenter(inter_title, "Today is clear", CX, CY + 30, s.accent);
+    txtCenter(inter_title, "Today is clear", CX, CY + 14, s.accent);
+    char moved[48] = "";
+    if (s.doneTodayCount && s.letGoTodayCount)
+      snprintf(moved, sizeof(moved), "%u done, %u let go", s.doneTodayCount, s.letGoTodayCount);
+    else if (s.doneTodayCount)
+      snprintf(moved, sizeof(moved), "%u done today", s.doneTodayCount);
+    else if (s.letGoTodayCount)
+      snprintf(moved, sizeof(moved), "%u let go today", s.letGoTodayCount);
+    if (moved[0]) txtCenter(inter_body, moved, CX, CY + 56, MUTED);
     drawStatusLine(s, ui, ms);
     return;
   }
-  char sub[40];
-  if (pinned >= 0) {
-    // One task now: it takes the middle, the count steps back.
-    txtCenter(inter_small, ui.hold > 0 ? "KEEP HOLDING" : "NOW", CX, CY - 56, s.accent, 2);
-    txtWrappedFn(inter_title, s.tasks[pinned].title, innerChord, CY - 12, 36, INK, 3);
-    if (s.doneKnown) snprintf(sub, sizeof(sub), "%u of %u today", open, s.count);
-    else snprintf(sub, sizeof(sub), "%u left today", open);
-    txtCenter(inter_body, sub, CX, CY + 102, MUTED);
+
+  // #24: Evening Done-first posture after dailyReviewTime when something moved.
+  char num[8], sub[40], sub2[40];
+  if (isEvening(s) && (s.doneTodayCount > 0 || s.letGoTodayCount > 0)) {
+    if (s.doneTodayCount > 0) {
+      snprintf(num, sizeof(num), "%u", s.doneTodayCount);
+      strlcpy(sub, "done today", sizeof(sub));
+      if (s.letGoTodayCount > 0) snprintf(sub2, sizeof(sub2), "%u left  \xC2\xB7  %u let go", open, s.letGoTodayCount);
+      else snprintf(sub2, sizeof(sub2), "%u left", open);
+    } else {
+      snprintf(num, sizeof(num), "%u", s.letGoTodayCount);
+      strlcpy(sub, "let go today", sizeof(sub));
+      snprintf(sub2, sizeof(sub2), "%u left", open);
+    }
+    txtCenter(inter_big, num, CX, CY + 22, s.accent);
+    txtCenter(inter_title, sub, CX, CY + 62, INK);
+    txtCenter(inter_body, sub2, CX, CY + 94, MUTED);
   } else {
-    char num[8];
     snprintf(num, sizeof(num), "%u", open);
     txtCenter(inter_big, num, CX, CY + 26, INK);
-    // Without the done list the total would be wrong, so it waits.
     if (s.doneKnown) snprintf(sub, sizeof(sub), "of %u", s.count);
     else strlcpy(sub, "left", sizeof(sub));
     txtCenter(inter_title, sub, CX, CY + 64, MUTED);
     txtCenter(inter_title, "today", CX, CY + 96, MUTED);
   }
-  // One line of what needs attention, most urgent first.
+
+  // #23: Calm, guilt-free factual line (no "overdue", no "stuck 7+ days").
   char note[48] = "";
   uint16_t col = MUTED;
-  if (overdue && due) { snprintf(note, sizeof(note), "%u overdue, %u due today", overdue, due); col = OVERDUE; }
-  else if (overdue) { snprintf(note, sizeof(note), "%u overdue", overdue); col = OVERDUE; }
+  if (pastDue && due) { snprintf(note, sizeof(note), "%u past due, %u due today", pastDue, due); col = OVERDUE; }
+  else if (pastDue) { snprintf(note, sizeof(note), "%u past due", pastDue); col = OVERDUE; }
   else if (due) { snprintf(note, sizeof(note), "%u due today", due); col = OVERDUE; }
-  else if (stuck) { snprintf(note, sizeof(note), "%u stuck 7+ days", stuck); col = STUCK; }
+  else if (stuck) { snprintf(note, sizeof(note), "%u need%s a look", stuck, stuck == 1 ? "s" : ""); col = STUCK; }
   else if (next[0]) {
     char when[24];
     dayName(next, when, sizeof(when));
@@ -701,7 +886,6 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
 
 static const char *MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-// "2026-12-21" -> "21 Dec".
 static void shortDate(const char *ymd, char *out, size_t cap) {
   int y, m, d;
   if (sscanf(ymd, "%d-%d-%d", &y, &m, &d) == 3 && m >= 1 && m <= 12) snprintf(out, cap, "%d %s", d, MONTHS[m - 1]);
@@ -722,7 +906,6 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
     for (uint8_t i = 0; i < s.reviewN; i++)
       if (strcmp(s.review[i].t.id, t.id) == 0) note = s.review[i].note;
 
-  // Title: up to three lines, centered in the circle's chord.
   int16_t lines = 0;
   for (const char *p = t.title; *p && lines < 3; lines++) {
     const char *next;
@@ -734,39 +917,39 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (note[0] && lines > 2) lines = 2;
   const int16_t top = CY - 40 - (lines > 1 ? (lines - 1) * 18 : 0) + 18 - (note[0] ? 14 : 0);
   txtWrappedFn(inter_title, t.title, innerChord, top, 36, t.done ? MUTED : INK, note[0] ? 2 : 3);
-  // In Review: what the agent said, small, under the title.
   if (note[0]) txtWrappedFn(inter_small, note, innerChord, CY + 30, 18, MUTED, 3);
 
-  char meta[40] = "";
+  char meta[56] = "";
   uint16_t mcol = MUTED;
-  const Due mk = dueOf(s, t);
   char when[16] = "";
   if (t.deadline[0]) shortDate(t.deadline, when, sizeof(when));
   if (t.done) { strlcpy(meta, "Done", sizeof(meta)); mcol = s.accent; }
   else if (t.review) { strlcpy(meta, "Ready for review", sizeof(meta)); mcol = INK; }
-  else if (mk == DUE_OVER) { snprintf(meta, sizeof(meta), "Overdue, was due %s", when); mcol = OVERDUE; }
-  else if (mk == DUE_TODAY) { strlcpy(meta, "Due today", sizeof(meta)); mcol = OVERDUE; }
-  else if (mk == DUE_SOON && t.days < 7) {
+  else if (t.working) { strlcpy(meta, "Agent working", sizeof(meta)); mcol = s.accent; }
+  else if (t.waitingOn[0]) { snprintf(meta, sizeof(meta), "Waiting on %s", t.waitingOn); mcol = MUTED; }
+  else if (t.dueState == DUE_PAST) { snprintf(meta, sizeof(meta), "Past due (%s)", when); mcol = OVERDUE; }
+  else if (t.dueState == DUE_TODAY) { strlcpy(meta, "Due today", sizeof(meta)); mcol = OVERDUE; }
+  else if (t.workedOnToday) { strlcpy(meta, "Worked on today", sizeof(meta)); mcol = s.accent; }
+  else if (t.dueState == DUE_SOON && !t.stuck) {
     char day[24];
     dayName(t.deadline, day, sizeof(day));
     snprintf(meta, sizeof(meta), "Due %s", day);
-  }
-  else if (t.days >= 1) {
+  } else if (t.days >= 1) {
     snprintf(meta, sizeof(meta), "On Today %u day%s", t.days, t.days == 1 ? "" : "s");
-    if (t.days >= 7) mcol = STUCK;
-  } else if (t.deadline[0]) snprintf(meta, sizeof(meta), "Due %s", when);
+    if (t.stuck) mcol = STUCK;
+  } else if (t.deadline[0]) {
+    snprintf(meta, sizeof(meta), "Due %s", when);
+  }
   if (meta[0] && !note[0]) txtCenter(inter_body, meta, CX, CY + 78, mcol);
 
-  const char *hint = t.done        ? ""
-                   : ui.hold > 0   ? "Keep holding"
-                   : t.review      ? "Hold to accept"
-                   : strcmp(t.id, ui.pinId) == 0 ? "Hold to complete, tap to unpin"
-                                   : "Hold to complete, tap to pin";
+  const char *hint = t.done      ? ""
+                   : ui.hold > 0 ? "Keep holding"
+                   : t.review    ? "Hold to accept"
+                                 : "Hold to finish  \xC2\xB7  Tap to Do";
   if (hint[0]) txtCenter(inter_small, hint, CX, CY + 110, ui.hold > 0 ? s.accent : FAINT, 1);
 }
 
 static const char *WEEKDAYS[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-
 static void dayName(const char *ymd, char *out, size_t cap) {
   int y = 0, m = 0, d = 0;
   sscanf(ymd, "%d-%d-%d", &y, &m, &d);
@@ -780,8 +963,6 @@ static void dayName(const char *ymd, char *out, size_t cap) {
   snprintf(out, cap, "%s %d %s", WEEKDAYS[t.tm_wday], d, (m >= 1 && m <= 12) ? MONTHS[m - 1] : "");
 }
 
-// Week ahead: seven boxes from tomorrow, each filled by how full that day is,
-// a red dot on a day with a deadline. The middle shows the chosen day.
 static void drawWeek(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (!s.weekValid) {
     txtCenter(inter_title, "Week ahead", CX, CY - 10, INK);
@@ -793,8 +974,8 @@ static void drawWeek(const Snapshot &s, const UiState &ui, uint32_t ms) {
   SegStyle st[7];
   for (uint8_t k = 0; k < 7; k++) {
     const WeekDay &w = s.week[k];
-    st[k] = {s.accent, true, w.count ? 0.15f + 0.85f * w.count / most : 0, false, false,
-             (uint16_t)(w.due ? OVERDUE : 0), 0, 0, false};
+    st[k] = {s.accent, true, w.count ? 0.15f + 0.85f * w.count / most : 0, false, false, false,
+             (uint16_t)(w.due ? OVERDUE : 0), 0, 0};
   }
   const int16_t sel = ui.weekSel >= 0 && ui.weekSel < 7 ? ui.weekSel : 0;
   drawRing(st, 7, sel, -1, s.accent, ms);
@@ -826,8 +1007,6 @@ static void drawWeek(const Snapshot &s, const UiState &ui, uint32_t ms) {
   }
 }
 
-// One item in the middle: label, title, an optional note,
-// and what a hold does.
 static void drawItem(const Snapshot &s, const char *label, const OrbTask &t, const char *note,
                      const char *holdHint, const char *doneHint, float hold) {
   txtCenter(inter_small, label, CX, CY - 104, MUTED, 2);
@@ -857,7 +1036,7 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
   SegStyle st[MAX_REVIEW];
   for (uint8_t i = 0; i < s.reviewN; i++) {
     const OrbTask &t = s.review[i].t;
-    st[i] = {t.done ? s.accent : INK, false, 0, !t.done, false, 0, 0, 0, false};
+    st[i] = {t.done ? s.accent : INK, false, 0, !t.done, false, false, 0, 0, 0};
   }
   const int16_t sel = ui.reviewSel >= 0 && ui.reviewSel < s.reviewN ? ui.reviewSel : 0;
   const OrbTask &t = s.review[sel].t;
@@ -874,7 +1053,6 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
   txtCenter(inter_small, label, CX, CY - 122, MUTED, 2);
   const int8_t pick = r.question ? ui.pick : ui.pick < 0 ? 0 : ui.pick;
   if (r.question) {
-    // The question is what to read; the task names it, small.
     const char *next;
     int16_t xl;
     const uint16_t len = txtFitLine(inter_small, t.title, innerChord(CY - 100, &xl) - 10, &next);
@@ -898,15 +1076,11 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
 }
 
 // Today cleared: the app's `.arc` flourish (CommitMotion.swift), orbiting the
-// ring the way it orbits the day dial on the phone. One clockwise turn from
-// the top in 0.8 s, ease-in-out; a comet head in the accent with a tail over
-// the last 22% of the turn, a soft glow under a crisp line; fade in over
-// 0.12 s, fade out over 0.4 s from just before the end.
-// Every number is the registry's motion.cleared orbit (src/motion.h).
+// ring the way it orbits the day dial on the phone. Every number is the
+// registry's motion.cleared orbit (src/motion.h).
 static const uint32_t ARC_TRAVEL_MS = MOTION_CLEARED_ORBIT_TRAVEL_MS, ARC_FADE_IN_MS = MOTION_CLEARED_FADE_IN_MS,
                       ARC_FADE_OUT_MS = MOTION_CLEARED_FADE_OUT_MS;
 static const float ARC_R = MARK_R;
-
 
 bool faceCelebrating(const UiState &ui, uint32_t ms) {
   return ui.clearedAt && ms - ui.clearedAt < ARC_TRAVEL_MS + ARC_FADE_OUT_MS;
@@ -929,7 +1103,6 @@ static void drawArcFlourish(const Snapshot &s, const UiState &ui, uint32_t ms) {
     if (dr > 7) continue;
     const float a = p.ang / 65536.0f;
     if (a < tail0 || a > t) continue;
-    // The tail thins toward its end.
     const float along = t > tail0 ? (a - tail0) / (t - tail0) : 1;
     const float glow = fmaxf(0, 1 - dr / 7) * 0.5f;
     const float crisp = fminf(1, fmaxf(0, 1.75f - dr)) * 0.9f;
@@ -959,10 +1132,9 @@ static void drawCentered(const char *title, const char *l1, const char *l2, cons
   if (foot && foot[0]) txtWrapped(inter_small, foot, CX - 140, y + 26, 280, 18, FAINT, 3, true);
 }
 
-// The boot screen: the Septena dial, with what the orb is doing over it.
 static void drawBoot(const char *status, const char *foot) {
   uint16_t *fb = gfx->fb();
-  const int16_t x0 = CX - ICON_SIZE / 2, y0 = CY - ICON_SIZE / 2;   // dead center
+  const int16_t x0 = CX - ICON_SIZE / 2, y0 = CY - ICON_SIZE / 2;
   for (int16_t y = 0; y < ICON_SIZE; y++)
     for (int16_t x = 0; x < ICON_SIZE; x++) {
       const uint32_t i = (uint32_t)y * ICON_SIZE + x;
@@ -971,25 +1143,26 @@ static void drawBoot(const char *status, const char *foot) {
       uint16_t &dst = fb[(uint32_t)(y0 + y) * SCR_W + (x0 + x)];
       dst = blend565(dst, icon565[i], a);
     }
-  // What the orb is doing goes over the dial, a hint under it.
   if (status && status[0]) txtCenter(inter_body, status, CX, CY - ICON_SIZE / 2 - 22, MUTED);
   if (foot && foot[0]) txtCenter(inter_small, foot, CX, CY + ICON_SIZE / 2 + 32, FAINT, 1);
 }
 
 bool faceMoving(const UiState &ui, uint32_t ms) {
-  return faceCelebrating(ui, ms) || faceGhosting(ui, ms) || faceAdding(ui, ms) || faceCard(ui) ||
-         (ui.growAt && ms - ui.growAt < GROW_MS + 100) || (ui.fillAt && ms - ui.fillAt < FILL_MS + 100) || stamping(ui, ms);
+  return faceCelebrating(ui, ms) || faceGhosting(ui, ms) || faceLettingGo(ui, ms) || faceAdding(ui, ms) ||
+         faceCard(ui) || (ui.doPulseAt && ms - ui.doPulseAt < 1150) ||
+         (ui.growAt && ms - ui.growAt < GROW_MS + 100) || (ui.fillAt && ms - ui.fillAt < FILL_MS + 100) ||
+         stamping(ui, ms);
 }
 
-// The middle fades in when it changes to something else, so nothing cuts. The
-// ring never fades: it is the same ring.
 static const uint32_t SOFT_MS = 180;
-static void softenMiddle(const UiState &ui, uint32_t ms) {
-  const uint8_t kind = ui.view != VIEW_TODAY ? 1 + ui.view
-                       : faceCard(ui)        ? 10
-                       : ui.sel >= 0         ? 11
-                       : faceGhosting(ui, ms) ? 12
-                       : faceAdding(ui, ms)   ? 13 : 0;
+static void softenMiddle(const Snapshot &s, const UiState &ui, uint32_t ms) {
+  const uint8_t kind = ui.view != VIEW_TODAY   ? 1 + ui.view
+                       : faceCard(ui)          ? 10
+                       : ui.sel >= 0           ? 11
+                       : s.doing.active        ? (ui.doMenu ? 16 : 15)
+                       : faceGhosting(ui, ms)  ? 12
+                       : faceLettingGo(ui, ms) ? 14
+                       : faceAdding(ui, ms)    ? 13 : 0;
   static uint8_t last = 0;
   static uint32_t at = 0;
   if (kind != last) { last = kind; at = ms ? ms : 1; }
@@ -1035,6 +1208,6 @@ void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
       else drawHome(s, ui, ms);
       drawArcFlourish(s, ui, ms);
   }
-  softenMiddle(ui, ms);
+  softenMiddle(s, ui, ms);
   drawPager(ui.view);
 }

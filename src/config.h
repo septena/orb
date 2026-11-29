@@ -1,7 +1,9 @@
-// Where the data comes from, how often, how bright, which time zone.
+// Default server, timing, and brightness settings for the Septena Orb.
 // Wi-Fi is set up on the device (provision.cpp), optionally seeded from
-// secrets.h (gitignored). The Septena account is paired on the device too:
-// it shows a code, you approve it in Septena.
+// secrets.h (gitignored). The server host can be overridden in NVS
+// (namespace "septena", key "host") for self-hosted deployments. Account
+// timezone, accent, evening wrap-up time, and quiet hours arrive from
+// GET /v1/companion/snapshot (CD5).
 #pragma once
 
 #include <stdint.h>
@@ -16,21 +18,18 @@
 // under Colorful.
 #define BRAND_ACCENT "#FF7738"
 
-// ---------------- Time ----------------
-// The IANA zone decides what "today" means on the server (X-Septena-TimeZone).
-// The POSIX string drives the clock on the face. Keep the two in step.
-#define TZ_IANA "Europe/Amsterdam"
-#define TZ_POSIX "CET-1CEST,M3.5.0,M10.5.0/3"
+// ---------------- Time fallback ----------------
+// Used only before the first snapshot delivers account.posixTz.
+#define TZ_POSIX_FALLBACK "UTC0"
 
 // ---------------- Timing ----------------
-static const uint32_t FETCH_EVERY_MS = 30000;   // Today and Review
-static const uint32_t FETCH_LIVE_MS = 120000;   // the same, while the live socket says when
-static const uint32_t FETCH_RETRY_MS = 10000;   // after a failed fetch
-static const uint32_t EXTRAS_EVERY_MS = 120000; // Week ahead
-static const uint32_t HOLD_COMPLETE_MS = 800;   // hold the middle this long to complete
+static const uint32_t FETCH_EVERY_MS = 30000;   // Snapshot poll when live socket is down
+static const uint32_t FETCH_LIVE_MS = 120000;   // Snapshot poll while live socket is up
+static const uint32_t FETCH_RETRY_MS = 10000;   // Retry after a failed fetch
+static const uint32_t HOLD_COMPLETE_MS = 800;   // Hold the middle this long to act
 
 // ---------------- Brightness ----------------
-// 0..255. Night is local time, the from-hour inclusive, the to-hour exclusive.
+// 0..255. Quiet hours default to 23:00–07:00 until snapshot delivers account.quietHours.
 static const uint8_t BRIGHT_DAY = 170;
 static const uint8_t BRIGHT_NIGHT = 28;
 static const uint8_t NIGHT_FROM_H = 23;

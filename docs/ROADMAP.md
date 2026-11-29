@@ -2,25 +2,30 @@
 
 One milestone per step. Each step works alone and is tested on the desk before
 the next starts. The backend contract is septena
-`docs/COMPANION_DEVICES_SPEC.md` (phases CD0 to CD4).
+`docs/COMPANION_DEVICES_SPEC.md` (phases CD0 to CD6).
 
-**State on 2026-11-25.** O1, O1b, O2, O3 and the live nudge of O4 are built and
-flashed. mz has not tested them yet, so their issues stay open. CD0, CD1 and CD3
-are deployed. Not started: the limited session (CD2), O5 to O8.
+**State on 2026-11-29.** O1, O1b, O2, O3 and the live nudge of O4 are built and
+flashed (awaiting mz's desk test to close their issues). CD0, CD1, CD3 and Do D1
+(`septena#516`) are deployed, so **O3b (`#18`) is unblocked**. Added **O3c**
+(`#21`–`#28`) and backend **CD5** (`septena#979`) / **CD6** (`septena#980`) to
+move the orb onto one clean, hackable Companion Snapshot API and align the desk
+face with Septena's anti-guilt witness psychology. Not started: CD2 (`#358`),
+CD5, CD6, O3b, O3c, O5 to O8.
 
 | Step | What | Needs | Done when |
 |---|---|---|---|
-| **O0 Base** | Ghost check, day-cleared arc seen running; stale docs fixed | mz on the desk | Both seen by mz |
-| **O1 Reviews arrive** | A hand-off pulses, shows title and note, hold to accept; the count stays on home | firmware only | A hand-off is noticed without pressing a button |
-| **O1b Tasks added** | A created task opens its slot and is named, with who added it | CD0 | mz adds one on the phone and an agent adds one; both show |
-| **O2 Questions arrive** | Question and options; tap to answer; send back | CD1 | A question is answered from the desk |
-| **O3 One task now** | Pin the open task; the middle shows it | firmware only | A pin survives a restart and ends when the task is done |
-| **O3b Do** | The pin becomes Do, shared with every device: title in the middle, ring as timer (#18) | septena D1 (septena #516) | A Do started on the phone takes the orb, and a hold ends it everywhere |
-| **O4 Safe and quick** | Limited session, device list, live nudge | CD2, CD3 | A lost orb can be signed out; a change shows without the 30 s wait |
-| **O5 Body** | Turn it face down for quiet; more gestures | sensor bring-up | Quiet works and survives a reboot |
-| **O6 Voice capture** | Hold, speak, see the words, accept, Inbox | CD4, audio bring-up | A spoken task is in the Inbox and nothing was stored |
-| **O7 Voice answers** | Speak an answer, or why you send back | O2, O6 | |
-| **O8 Someone else's desk** | Time zone from the account, updates over Wi-Fi, flash encryption, setup for a stranger, enclosure | O4 | A person who is not mz sets it up alone |
+| **O0 Base** | Ghost check, day-cleared arc seen running; stale docs fixed (`#1`) | mz on the desk | Both seen by mz |
+| **O1 Reviews arrive** | A hand-off pulses, shows title and note, hold to accept; the count stays on home (`#2`–`#4`) | firmware only | A hand-off is noticed without pressing a button |
+| **O1b Tasks added** | A created task opens its slot and is named, with who added it (`#17`) | CD0 | mz adds one on the phone and an agent adds one; both show |
+| **O2 Questions arrive** | Question and options; tap to answer; send back (`#5`, `#6`) | CD1 | A question is answered from the desk |
+| **O3 One task now** | Pin the open task; the middle shows it (`#7`, superseded by `#18`) | firmware only | A pin survives a restart and ends when the task is done |
+| **O3b Do** | The pin becomes Do, shared with every device: title in the middle, ring as timer (`#18`) | septena D1 (`septena#516`, done) | A Do started on the phone takes the orb, and a hold ends it everywhere |
+| **O3c Companion API & calm witness** | Adopt single-call Snapshot API + ETag + configurable host (`#21`), heavy-day proportional ring (`#22`), guilt-free copy & settled day-cleared face (`#23`), evening Done-first posture (`#24`), ambient `Working` agent indicator (`#25`), `Let go` witness (`#26`), `Worked on today` mark (`#27`), `Waiting on` people (`#28`) | `#22`–`#24` firmware only; `#21`, `#25`–`#28` need CD5 (`septena#979`) | Zero local task thresholds or hardcoded TZ; desk calmly witnesses Done, Let go, Worked on, and active agent work |
+| **O4 Safe and quick** | Limited session (`#8`), device list, live nudge (`#9`) | CD2 (`septena#358`), CD3 | A lost orb can be signed out; a change shows without the 30 s wait |
+| **O5 Body** | Turn it face down for quiet; more gestures (`#10`) | sensor bring-up | Quiet works and survives a reboot |
+| **O6 Voice capture** | Hold, speak, see the words, accept, Inbox (`#11`, `#12`) | CD4 (`septena#426`), audio bring-up | A spoken task is in the Inbox and nothing was stored |
+| **O7 Voice answers** | Speak an answer, or why you send back (`#13`) | O2, O6 | |
+| **O8 Someone else's desk** | Time zone from the account (`#14`, also covered by `#21`), updates over Wi-Fi (`#15`), flash encryption (`#16`), setup for a stranger, enclosure | O4, CD5 | A person who is not mz sets it up alone |
 
 O1 and O3 need nothing from the backend. O4 is required before any orb leaves
 mz's desk.

@@ -1,9 +1,9 @@
-// Wi-Fi, the clock, sign-in and the Septena REST calls, on their own task so
-// a slow network never stalls the face. See septena.h.
+// Wi-Fi, the clock, sign-in, and the Septena Companion Snapshot API, on its
+// own task so a slow network never stalls the face. See septena.h.
 //
-// The backend surface is the thin-client REST API the Apple Watch uses
-// (septena backend/src/api/tasksRest.ts), behind the device sign-in by code
-// (ADR 0016): the orb holds an ordinary app session, nothing more.
+// Reference client of GET /v1/companion/snapshot (septena CD5 #979), paired
+// with /v1/tasks/live (WebSocket revision nudge) and deliberate-gesture verb
+// endpoints (ADR 0034, DO_SPEC §7). Zero hardcoded task rules or timezone.
 #include "septena.h"
 
 #include <ArduinoJson.h>
@@ -14,6 +14,7 @@
 #include <WiFiMulti.h>
 #include <base64.h>
 #include <esp_heap_caps.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "config.h"
@@ -42,43 +43,42 @@ static SemaphoreHandle_t lock;
 static WiFiMulti *wifiMulti = nullptr;
 static uint8_t knownCount = 0;
 static volatile bool refreshAsked = false;
+static volatile bool forceFullFetch = false;
 static volatile bool setupToggle = false;
-static bool refreshSoon = false;   // part of a refresh failed: try again soon
 static bool everConnected = false;
 
-// Tasks completed on this orb today. The server drops a completed task from
-// Today, so the orb keeps its own copy to draw the ring as a day's progress.
+// Configurable host (NVS "septena"/"host"), defaults to SEPTENA_HOST.
+static String apiHost;
+static String lastEtag;
+static char appliedPosixTz[64] = "";
+
+// Tasks completed on this orb today that may still be in flight.
 static OrbTask *doneList = nullptr;   // MAX_TASKS, in PSRAM (netBegin)
 static uint8_t doneCount = 0;
 static char doneDay[11] = "";
-// The day's slot order, by task id. See fetchToday.
+// The day's fixed slot order, by task id (advent calendar).
 static char slots[MAX_TASKS][16];
 static uint8_t slotN = 0;
 
-// Internal RAM is for TLS: the two connections leave about 34 KB. Task lists
-// go to PSRAM.
 static OrbTask *psTasks() {
   return (OrbTask *)heap_caps_calloc(MAX_TASKS, sizeof(OrbTask), MALLOC_CAP_SPIRAM);
 }
 
 // Verbs waiting to be sent.
-enum Verb : uint8_t { V_COMPLETE = 0, V_ACCEPT, V_SEND_BACK, V_ANSWER };
+enum Verb : uint8_t { V_COMPLETE = 0, V_ACCEPT, V_SEND_BACK, V_ANSWER, V_DO_START, V_DO_STOP };
 struct PendingVerb {
   Verb verb;
-  char id[16];
+  char id[16];          // task id (or empty for V_DO_STOP)
+  char sessionId[40];   // V_DO_START / V_DO_STOP
   char key[28];         // accept, send back: the hand-off the user saw
+  char idemKey[40];     // Idempotency-Key (ADR 0050 §4)
   uint16_t turnSeq;     // answer
   uint8_t option;       // answer
 };
 static PendingVerb pending[8];
 static uint8_t pendingCount = 0;
-static volatile bool extrasAsked = true;
 
 // ---------------- Session ----------------
-//
-// The refresh token lives in NVS; the access token (1 h) only in RAM. The
-// server rotates the refresh token on every use, so the new one is written
-// before the access token is used.
 static Preferences prefs;
 static String refreshToken;
 static String accessToken;
@@ -111,6 +111,13 @@ static void saveRefresh(const String &t) {
   prefs.end();
 }
 
+static void makeId(char *out, size_t cap, const char *prefix) {
+  uint8_t r[8];
+  esp_fill_random(r, sizeof(r));
+  snprintf(out, cap, "%s-%02x%02x%02x%02x%02x%02x%02x%02x",
+           prefix, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+}
+
 bool netSnapshot(Snapshot *out, uint32_t have) {
   xSemaphoreTake(lock, portMAX_DELAY);
   const bool changed = board.seq != have;
@@ -119,17 +126,23 @@ bool netSnapshot(Snapshot *out, uint32_t have) {
   return changed;
 }
 
-void netRefreshNow() { refreshAsked = true; extrasAsked = true; }
+void netRefreshNow() {
+  forceFullFetch = true;
+  refreshAsked = true;
+}
 void netToggleSetup() { setupToggle = true; }
 
-static void queueVerb(Verb verb, const char *id, const ReviewItem *r, uint8_t option) {
+static void queueVerb(Verb verb, const char *id, const char *sessionId,
+                      const ReviewItem *r, uint8_t option) {
   if (pendingCount >= 8) return;
   PendingVerb &p = pending[pendingCount++];
   memset(&p, 0, sizeof(p));
   p.verb = verb;
-  strlcpy(p.id, id, sizeof(p.id));
+  if (id) strlcpy(p.id, id, sizeof(p.id));
+  if (sessionId) strlcpy(p.sessionId, sessionId, sizeof(p.sessionId));
   if (r) { strlcpy(p.key, r->key, sizeof(p.key)); p.turnSeq = r->turnSeq; }
   p.option = option;
+  makeId(p.idemKey, sizeof(p.idemKey), "orb");
 }
 
 // The waiting item of a task, not handled yet. Call with the lock held.
@@ -151,15 +164,23 @@ void netComplete(const char *id) {
     OrbTask &t = board.tasks[i];
     if (strcmp(t.id, id) != 0 || t.done) continue;
     t.done = true;
+    t.working = false;
+    t.workedOnToday = false;
     if (doneCount < MAX_TASKS) doneList[doneCount++] = t;
+    board.doneTodayCount++;
+    if (board.openTotal) board.openTotal--;
     found = true;
     break;
+  }
+  if (board.doing.active && strcmp(board.doing.taskId, id) == 0) {
+    board.doing.active = false;
+    found = true;
   }
   // A Review task need not be on Today.
   ReviewItem *r = waiting(id);
   const bool accept = r && !r->question;
   if (accept) { setHandled(*r, HANDLED_ACCEPTED); found = true; }
-  if (found) { queueVerb(accept ? V_ACCEPT : V_COMPLETE, id, accept ? r : nullptr, 0); lockedBump(); }
+  if (found) { queueVerb(accept ? V_ACCEPT : V_COMPLETE, id, nullptr, accept ? r : nullptr, 0); lockedBump(); }
   xSemaphoreGive(lock);
 }
 
@@ -168,7 +189,7 @@ void netSendBack(const char *id) {
   ReviewItem *r = waiting(id);
   if (r && !r->question) {
     setHandled(*r, HANDLED_SENT_BACK);
-    queueVerb(V_SEND_BACK, id, r, 0);
+    queueVerb(V_SEND_BACK, id, nullptr, r, 0);
     lockedBump();
   }
   xSemaphoreGive(lock);
@@ -179,17 +200,86 @@ void netAnswer(const char *id, uint8_t option) {
   ReviewItem *r = waiting(id);
   if (r && r->question && option < r->optionN) {
     setHandled(*r, HANDLED_ANSWERED);
-    queueVerb(V_ANSWER, id, r, option);
+    queueVerb(V_ANSWER, id, nullptr, r, option);
     lockedBump();
   }
   xSemaphoreGive(lock);
 }
 
+void netStartDo(const char *id) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  const OrbTask *target = nullptr;
+  for (uint8_t i = 0; i < board.count; i++) {
+    if (strcmp(board.tasks[i].id, id) == 0 && !board.tasks[i].done) {
+      target = &board.tasks[i];
+      break;
+    }
+  }
+  if (target) {
+    char sid[40];
+    makeId(sid, sizeof(sid), "do");
+    board.doing.active = true;
+    strlcpy(board.doing.sessionId, sid, sizeof(board.doing.sessionId));
+    strlcpy(board.doing.taskId, target->id, sizeof(board.doing.taskId));
+    strlcpy(board.doing.title, target->title, sizeof(board.doing.title));
+    board.doing.startedEpoch = (int64_t)time(nullptr) + board.doing.clockSkewSec;
+    board.doing.plannedMinutes = 0;
+    queueVerb(V_DO_START, target->id, sid, nullptr, 0);
+    lockedBump();
+  }
+  xSemaphoreGive(lock);
+}
+
+void netStopDo(const char *sessionId) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  if (board.doing.active && strcmp(board.doing.sessionId, sessionId) == 0) {
+    for (uint8_t i = 0; i < board.count; i++) {
+      if (strcmp(board.tasks[i].id, board.doing.taskId) == 0 && !board.tasks[i].done) {
+        board.tasks[i].workedOnToday = true;
+        break;
+      }
+    }
+    board.doing.active = false;
+    queueVerb(V_DO_STOP, "", sessionId, nullptr, 0);
+    lockedBump();
+  }
+  xSemaphoreGive(lock);
+}
+
+// ---------------- Time helpers ----------------
+
+// Howard Hinnant's civil-to-days algorithm; converts ISO-8601 UTC
+// "YYYY-MM-DDTHH:MM:SS..." to Unix epoch seconds without relying on timegm().
+static int64_t parseIsoUtc(const char *iso) {
+  int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+  if (!iso || sscanf(iso, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &s) < 6) return 0;
+  y -= mo <= 2;
+  const int64_t era = (y >= 0 ? y : y - 399) / 400;
+  const int64_t yoe = y - era * 400;
+  const int64_t doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  const int64_t days = era * 146097 + doe - 719468;
+  return days * 86400LL + h * 3600LL + mi * 60LL + s;
+}
+
+static void parseHHMM(const char *hhmm, uint8_t &h, uint8_t &m) {
+  int hh = 0, mm = 0;
+  if (hhmm && sscanf(hhmm, "%d:%d", &hh, &mm) == 2 && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+    h = (uint8_t)hh;
+    m = (uint8_t)mm;
+  }
+}
+
+static void applyPosixTz(const char *posix) {
+  if (!posix || !posix[0] || strcmp(appliedPosixTz, posix) == 0) return;
+  strlcpy(appliedPosixTz, posix, sizeof(appliedPosixTz));
+  setenv("TZ", appliedPosixTz, 1);
+  tzset();
+  Serial.printf("tz: applied %s\n", appliedPosixTz);
+}
+
 // ---------------- HTTP ----------------
 
-// The whole body goes to PSRAM first and is parsed from there. Parsing straight
-// from the TLS stream cut responses short (IncompleteInput, seen on Today and
-// Completed), and one cut response left the ring without its done tasks.
 class BodyBuffer : public Stream {
  public:
   ~BodyBuffer() { heap_caps_free(data); }
@@ -219,36 +309,45 @@ class BodyBuffer : public Stream {
   static const size_t MAX_BODY = 1024 * 1024;
 };
 
-// One request on a kept-alive connection, so a refresh pays for one TLS
-// handshake and not four. Returns the HTTP status, or a negative number when
-// the request never got an answer (-1) or the answer was cut (-2).
+static const char *COLLECTED_HEADERS[] = {"ETag"};
+
 static int apiOnce(const char *method, const String &path, const String &body, bool auth,
-                   JsonDocument *out, JsonDocument *filter) {
+                   JsonDocument *out, JsonDocument *filter,
+                   const char *ifNoneMatch = nullptr, String *outEtag = nullptr,
+                   const char *idempotencyKey = nullptr) {
   static HTTPClient http;
   http.setReuse(true);
   http.setTimeout(15000);
-  if (!http.begin(tls, SEPTENA_HOST, 443, path, true)) return -1;
+  if (!http.begin(tls, apiHost, 443, path, true)) return -1;
+  http.collectHeaders(COLLECTED_HEADERS, 1);
   http.addHeader("X-Septena-Client", SEPTENA_CLIENT);
-  http.addHeader("X-Septena-TimeZone", TZ_IANA);
+  if (ifNoneMatch && ifNoneMatch[0]) http.addHeader("If-None-Match", ifNoneMatch);
+  if (idempotencyKey && idempotencyKey[0]) http.addHeader("Idempotency-Key", idempotencyKey);
   if (body.length()) http.addHeader("Content-Type", "application/json");
   if (auth) http.addHeader("Authorization", "Bearer " + accessToken);
   int code = http.sendRequest(method, (uint8_t *)body.c_str(), body.length());
   if (code > 0) {
-    BodyBuffer buf;
-    const int expect = http.getSize();
-    const int got = http.writeToStream(&buf);   // always: the next request needs it drained
-    if (got < 0 || (expect > 0 && (size_t)expect != buf.len)) {
-      Serial.printf("http %s: body %d, expected %d, kept %u\n", path.c_str(), got, expect, (unsigned)buf.len);
-      if (code >= 200 && code < 300 && out) code = -2;
-      tls.stop();
-    } else if (out && buf.len) {
-      DeserializationError e = filter
-          ? deserializeJson(*out, (const char *)buf.data, buf.len, DeserializationOption::Filter(*filter))
-          : deserializeJson(*out, (const char *)buf.data, buf.len);
-      if (e && code >= 200 && code < 300) {
-        Serial.printf("json %s: %s, %u bytes\n", path.c_str(), e.c_str(), (unsigned)buf.len);
-        code = -2;
+    if (outEtag) {
+      String et = http.header("ETag");
+      if (et.length()) *outEtag = et;
+    }
+    if (code != 304) {
+      BodyBuffer buf;
+      const int expect = http.getSize();
+      const int got = http.writeToStream(&buf);
+      if (got < 0 || (expect > 0 && (size_t)expect != buf.len)) {
+        Serial.printf("http %s: body %d, expected %d, kept %u\n", path.c_str(), got, expect, (unsigned)buf.len);
+        if (code >= 200 && code < 300 && out) code = -2;
         tls.stop();
+      } else if (out && buf.len) {
+        DeserializationError e = filter
+            ? deserializeJson(*out, (const char *)buf.data, buf.len, DeserializationOption::Filter(*filter))
+            : deserializeJson(*out, (const char *)buf.data, buf.len);
+        if (e && code >= 200 && code < 300) {
+          Serial.printf("json %s: %s, %u bytes\n", path.c_str(), e.c_str(), (unsigned)buf.len);
+          code = -2;
+          tls.stop();
+        }
       }
     }
   }
@@ -257,17 +356,16 @@ static int apiOnce(const char *method, const String &path, const String &body, b
 }
 
 static int api(const char *method, const String &path, const String &body, bool auth,
-               JsonDocument *out, JsonDocument *filter = nullptr) {
-  int code = apiOnce(method, path, body, auth, out, filter);
-  // The server may have closed an idle kept-alive connection, or the answer
-  // was cut. Once more on a new one. A refresh rotates its token, so it is
-  // repeated only when it never reached an answer.
+               JsonDocument *out, JsonDocument *filter = nullptr,
+               const char *ifNoneMatch = nullptr, String *outEtag = nullptr,
+               const char *idempotencyKey = nullptr) {
+  int code = apiOnce(method, path, body, auth, out, filter, ifNoneMatch, outEtag, idempotencyKey);
   const bool rotates = path == "/v1/auth/refresh";
   if (code < 0 && !(rotates && code == -2)) {
     Serial.printf("http %s %s: %d, again\n", method, path.c_str(), code);
     tls.stop();
     if (out) out->clear();
-    code = apiOnce(method, path, body, auth, out, filter);
+    code = apiOnce(method, path, body, auth, out, filter, ifNoneMatch, outEtag, idempotencyKey);
     if (code < 0) Serial.printf("http %s %s: %d\n", method, path.c_str(), code);
   }
   return code;
@@ -298,7 +396,6 @@ static Access ensureAccess() {
     return accessToken.length() ? ACCESS_OK : ACCESS_NET;
   }
   if (code == 401 || code == 400) {
-    // Revoked in Septena (Settings, devices) or expired: sign in again.
     Serial.printf("auth: refresh refused (%d), signing out\n", code);
     saveRefresh("");
     accessToken = "";
@@ -307,20 +404,21 @@ static Access ensureAccess() {
   return ACCESS_NET;
 }
 
-// A call with the access token. On 401 it refreshes once and tries again.
 static int authed(const char *method, const String &path, const String &body,
-                  JsonDocument *out, JsonDocument *filter = nullptr) {
+                  JsonDocument *out, JsonDocument *filter = nullptr,
+                  const char *ifNoneMatch = nullptr, String *outEtag = nullptr,
+                  const char *idempotencyKey = nullptr) {
   Access a = ensureAccess();
   if (a == ACCESS_SIGNED_OUT) return 401;
   if (a == ACCESS_NET) return -1;
-  int code = api(method, path, body, true, out, filter);
+  int code = api(method, path, body, true, out, filter, ifNoneMatch, outEtag, idempotencyKey);
   if (code == 401) {
     accessToken = "";
     a = ensureAccess();
     if (a == ACCESS_SIGNED_OUT) return 401;
     if (a == ACCESS_NET) return -1;
     if (out) out->clear();
-    code = api(method, path, body, true, out, filter);
+    code = api(method, path, body, true, out, filter, ifNoneMatch, outEtag, idempotencyKey);
   }
   return code;
 }
@@ -387,29 +485,41 @@ static void pairStep() {
     Serial.println("pair: signed in");
     clearPairing();
     setState(NET_READY);
+    lastEtag = "";
     refreshAsked = true;
   }
 }
 
-// ---------------- Today ----------------
+// ---------------- Snapshot parsing ----------------
 
-static void fillTask(OrbTask &t, JsonObject o) {
+static DueState parseDueState(const char *s) {
+  if (!s) return DUE_NONE;
+  if (strcmp(s, "past") == 0) return DUE_PAST;
+  if (strcmp(s, "today") == 0) return DUE_TODAY;
+  if (strcmp(s, "soon") == 0) return DUE_SOON;
+  return DUE_NONE;
+}
+
+static void fillTodayItem(OrbTask &t, JsonObject o) {
   memset(&t, 0, sizeof(t));
   strlcpy(t.id, o["id"] | "", sizeof(t.id));
   strlcpy(t.title, o["title"] | "", sizeof(t.title));
   strlcpy(t.area, o["area"] | "", sizeof(t.area));
   strlcpy(t.deadline, o["deadline"] | "", sizeof(t.deadline));
+  strlcpy(t.waitingOn, o["waitingOn"] | "", sizeof(t.waitingOn));
   t.days = o["daysOnToday"] | 0;
+  t.dueState = parseDueState(o["dueState"] | "none");
+  t.done = strcmp(o["status"] | "open", "done") == 0;
   t.starred = o["starred"] | false;
-  t.inbox = (o["inbox"] | false) || !t.area[0];
+  t.inbox = (o["inbox"] | false) || (!t.done && !t.area[0]);
+  t.stuck = o["stuck"] | false;
+  t.working = o["working"] | false;
+  t.workedOnToday = o["workedOnToday"] | false;
+  t.review = o["review"] | false;
 }
 
-// An advent calendar: every task keeps its slot for the whole day, and a
-// finished task fills its slot instead of leaving the ring. The slots are the
-// app's order as first seen today; a task that arrives later goes in after
-// its neighbour in that order. Finished tasks the orb has never seen (it
-// restarted) take the first slots. `slots` holds the ids between calls.
-static uint8_t mergeSlots(char (*slots)[16], uint8_t &slotCount, uint8_t max,
+// Advent calendar slot merge: keeps each task's ring slot stable all day.
+static uint8_t mergeSlots(char (*slotIds)[16], uint8_t &slotCount, uint8_t max,
                           const OrbTask *done, uint8_t doneN,
                           const OrbTask *open, uint8_t openN, OrbTask *out) {
   uint8_t n = 0;
@@ -427,16 +537,16 @@ static uint8_t mergeSlots(char (*slots)[16], uint8_t &slotCount, uint8_t max,
   };
   for (uint8_t i = 0; i < doneN && n < max; i++) {
     bool slotted = false;
-    for (uint8_t k = 0; k < slotCount; k++) if (strcmp(slots[k], done[i].id) == 0) slotted = true;
+    for (uint8_t k = 0; k < slotCount; k++) if (strcmp(slotIds[k], done[i].id) == 0) slotted = true;
     if (!slotted) { out[n] = done[i]; out[n].done = true; n++; }
   }
   for (uint8_t k = 0; k < slotCount && n < max; k++) {
-    const int16_t d = findDone(slots[k]);
+    const int16_t d = findDone(slotIds[k]);
     if (d >= 0) {
-      if (!inOut(slots[k])) { out[n] = done[d]; out[n].done = true; n++; }
+      if (!inOut(slotIds[k])) { out[n] = done[d]; out[n].done = true; n++; }
       continue;
     }
-    const int16_t o = findOpen(slots[k]);
+    const int16_t o = findOpen(slotIds[k]);
     if (o >= 0) out[n++] = open[o];
   }
   for (uint8_t i = 0; i < openN && n < max; i++) {
@@ -450,23 +560,13 @@ static uint8_t mergeSlots(char (*slots)[16], uint8_t &slotCount, uint8_t max,
     n++;
   }
   slotCount = n;
-  for (uint8_t i = 0; i < n; i++) strlcpy(slots[i], out[i].id, 16);
+  for (uint8_t i = 0; i < n; i++) strlcpy(slotIds[i], out[i].id, 16);
   return n;
 }
 
-static void fillDone(OrbTask &t, JsonObject o) {
-  fillTask(t, o);
-  t.done = true;
-}
-
 // ---------------- Arrivals ----------------
-//
-// The first good read after a start is the baseline and announces nothing.
-// A failed read changes nothing. See docs/ROADMAP.md.
 
-// A request is new when its key was not on the last good read: the task with
-// reviewAt, or the task with the question's turn. `list` is questions first.
-static const uint8_t MAX_KEYS = 60;
+static const uint8_t MAX_KEYS = 32;
 struct WaitKey { char key[48]; char id[16]; bool question; };
 
 static void noteWaiting(const WaitKey *list, uint8_t listN) {
@@ -495,114 +595,69 @@ static void noteWaiting(const WaitKey *list, uint8_t listN) {
   Serial.printf("arrived: %u waiting, %s first\n", fresh, newest->question ? "a question" : "a review");
 }
 
-// The added view lists what was created in the last 24 hours, by the user on
-// another device or by an agent. Ids already announced are remembered, so a
-// task that leaves the view and comes back (completed, reopened) is not new.
-static void fetchAdded() {
-  static const uint8_t MAX_SEEN = 200;
-  static char (*seen)[16] = nullptr;
-  static uint8_t seenN = 0, seenAt = 0;
-  static bool baseline = false;
-  if (!seen) seen = (char (*)[16])heap_caps_calloc(MAX_SEEN, 16, MALLOC_CAP_SPIRAM);
-  if (!seen) return;
+static bool fetchSnapshot() {
+  static bool eventBaseline = false;
+  static uint32_t lastEventRev = 0;
 
-  JsonDocument filter;
-  JsonObject f = filter["tasks"].add<JsonObject>();
-  for (const char *k : {"id", "title", "addedBy", "agentName"}) f[k] = true;
-  JsonDocument d(&psram);
-  const int code = authed("GET", "/v1/tasks?view=added", "", &d, &filter);
-  if (code != 200) return;   // also a backend that has no such view yet
-
-  uint8_t fresh = 0;
-  bool oneAgent = true;
-  char title[112] = "", who[28] = "";
-  for (JsonObject o : d["tasks"].as<JsonArray>()) {
-    const char *id = o["id"] | "";
-    bool known = false;
-    for (uint8_t i = 0; i < seenN; i++) if (strcmp(seen[i], id) == 0) { known = true; break; }
-    if (known) continue;
-    strlcpy(seen[seenAt], id, 16);   // overwrites the oldest when full
-    seenAt = (seenAt + 1) % MAX_SEEN;
-    if (seenN < MAX_SEEN) seenN++;
-    if (!baseline) continue;
-    const bool agent = strcmp(o["addedBy"] | "", "agent") == 0;
-    const char *name = agent ? (o["agentName"] | "Claude") : "";
-    if (!fresh) {
-      strlcpy(title, o["title"] | "", sizeof(title));
-      strlcpy(who, name, sizeof(who));
-    } else if (strncmp(who, name, sizeof(who) - 1) != 0) oneAgent = false;
-    fresh++;
+  String path = "/v1/companion/snapshot?include=week";
+  if (eventBaseline && lastEventRev > 0) {
+    path += "&sinceRev=" + String(lastEventRev);
   }
-  baseline = true;
-  if (!fresh) return;
-  xSemaphoreTake(lock, portMAX_DELAY);
-  board.addedNew.seq++;
-  board.addedNew.n = fresh;
-  strlcpy(board.addedNew.title, title, sizeof(board.addedNew.title));
-  strlcpy(board.addedNew.who, oneAgent ? who : "", sizeof(board.addedNew.who));
-  lockedBump();
-  xSemaphoreGive(lock);
-  Serial.printf("arrived: %u added by %s\n", fresh, who[0] ? who : "you");
-}
 
-static bool fetchToday() {
-  JsonDocument filter;
-  filter["today"] = true;
-  filter["total"] = true;
-  filter["accent"]["id"] = true;
-  filter["accent"]["dark"] = true;
-  JsonObject f = filter["tasks"].add<JsonObject>();
-  for (const char *k : {"id", "title", "area", "inbox", "daysOnToday", "deadline", "starred"}) f[k] = true;
+  String newEtag;
+  const char *inm = forceFullFetch ? nullptr : (lastEtag.length() ? lastEtag.c_str() : nullptr);
+  forceFullFetch = false;
 
-  JsonDocument today(&psram);
-  int code = authed("GET", "/v1/tasks?view=today&limit=" + String(MAX_TASKS), "", &today, &filter);
+  JsonDocument doc(&psram);
+  const int code = authed("GET", path, "", &doc, nullptr, inm, &newEtag);
   if (code == 401) { setState(NET_PAIRING); return false; }
-  if (code != 200) { setError("Could not load Today"); return false; }
-  const char *day = today["today"] | "";
+  if (code == 304) {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    board.fetchedMs = millis();
+    board.state = NET_READY;
+    lockedBump();
+    xSemaphoreGive(lock);
+    return true;
+  }
+  if (code != 200) { setError("Could not load snapshot"); return false; }
+  if (newEtag.length()) lastEtag = newEtag;
 
-  JsonDocument rfilter;
-  JsonObject rf = rfilter["tasks"].add<JsonObject>();
-  for (const char *k : {"id", "title", "area", "inbox", "deadline", "starred", "reviewNote", "reviewAt"}) rf[k] = true;
-  JsonDocument review(&psram);
-  code = authed("GET", "/v1/tasks?view=review&limit=50", "", &review, &rfilter);
-  const bool reviewOk = code == 200;
+  const char *day = doc["today"] | "";
+  const uint32_t rev = doc["revision"] | 0;
 
-  JsonDocument qfilter;
-  JsonObject qf = qfilter["tasks"].add<JsonObject>();
-  for (const char *k : {"id", "title", "area", "inbox", "deadline", "starred", "question", "options", "turnSeq"}) qf[k] = true;
-  JsonDocument questions(&psram);
-  code = authed("GET", "/v1/tasks?view=questions&limit=50", "", &questions, &qfilter);
-  // 400: a backend without the view. Then there are no questions to show.
-  const bool questionsOk = code == 200 || code == 400;
-  const bool waitOk = reviewOk && questionsOk;
+  // Apply account timezone, wrap-up time, quiet hours, and accent from server.
+  JsonObject acct = doc["account"];
+  applyPosixTz(acct["posixTz"] | "");
+  uint8_t drH = 18, drM = 0, qFrom = NIGHT_FROM_H, qTo = NIGHT_TO_H, qDummy = 0;
+  parseHHMM(acct["dailyReviewTime"] | "18:00", drH, drM);
+  parseHHMM(acct["quietHours"]["from"] | "23:00", qFrom, qDummy);
+  parseHHMM(acct["quietHours"]["to"] | "07:00", qTo, qDummy);
 
-  // Done today, from the server: the completed view is newest first, so stop
-  // at the first task completed before today. completedAt is local time in
-  // the user's zone, so its date part compares with `today`.
-  JsonDocument cfilter;
-  JsonObject cf = cfilter["tasks"].add<JsonObject>();
-  for (const char *k : {"id", "title", "area", "inbox", "completedAt", "starred"}) cf[k] = true;
-  JsonDocument completed(&psram);
-  code = authed("GET", "/v1/tasks?view=completed&limit=" + String(MAX_TASKS), "", &completed, &cfilter);
-  const bool completedOk = code == 200;
-  // A failed read keeps the last good list: an empty one would blank the
-  // filled slots until the next fetch (seen: a truncated response).
+  const char *accent = acct["accent"]["dark"] | "";
+  if (strcmp(acct["accent"]["id"] | "", "colorful") == 0) accent = BRAND_ACCENT;
+  uint16_t accent565 = board.accent;
+  if (strlen(accent) == 7 && accent[0] == '#') {
+    const uint32_t v = strtoul(accent + 1, nullptr, 16);
+    const uint8_t r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
+    accent565 = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+  }
+
+  // Split server todayItems into open and done arrays for stable advent-calendar slotting.
+  static OrbTask *open = psTasks();
   static OrbTask *serverDone = psTasks();
-  static uint8_t serverDoneN = 0;
-  static char serverDoneDay[11] = "";
-  if (completedOk) {
-    strlcpy(serverDoneDay, day, sizeof(serverDoneDay));
-    serverDoneN = 0;
-    for (JsonObject o : completed["tasks"].as<JsonArray>()) {
-      const char *at = o["completedAt"] | "";
-      if (strncmp(at, day, 10) != 0) break;
-      if (serverDoneN >= MAX_TASKS) break;
-      fillDone(serverDone[serverDoneN++], o);
+  static OrbTask *done = psTasks();
+  static OrbTask *fresh = psTasks();
+  uint8_t openN = 0, serverDoneN = 0;
+
+  for (JsonObject o : doc["todayItems"].as<JsonArray>()) {
+    const bool isDone = strcmp(o["status"] | "open", "done") == 0;
+    if (isDone) {
+      if (serverDoneN < MAX_TASKS) fillTodayItem(serverDone[serverDoneN++], o);
+    } else {
+      if (openN < MAX_TASKS) fillTodayItem(open[openN++], o);
     }
   }
 
-  static OrbTask *fresh = psTasks();
-  uint8_t n = 0;
   if (strcmp(day, doneDay) != 0) {
     xSemaphoreTake(lock, portMAX_DELAY);
     doneCount = 0;
@@ -611,104 +666,179 @@ static bool fetchToday() {
     strlcpy(doneDay, day, sizeof(doneDay));
   }
 
-  static OrbTask *open = psTasks();
-  uint8_t openN = 0;
-  for (JsonObject o : today["tasks"].as<JsonArray>()) {
-    if (openN >= MAX_TASKS) break;
-    fillTask(open[openN], o);
-    if (waitOk) {
-      for (JsonObject r : review["tasks"].as<JsonArray>())
-        if (strcmp(r["id"] | "", open[openN].id) == 0) { open[openN].review = true; break; }
-      for (JsonObject r : questions["tasks"].as<JsonArray>())
-        if (strcmp(r["id"] | "", open[openN].id) == 0) { open[openN].review = true; break; }
+  // Parse active Do session (DO_SPEC §7).
+  DoingState newDoing = {};
+  if (!doc["doing"].isNull()) {
+    JsonObject dj = doc["doing"];
+    const char *sid = dj["sessionId"] | "";
+    if (sid[0]) {
+      newDoing.active = true;
+      strlcpy(newDoing.sessionId, sid, sizeof(newDoing.sessionId));
+      strlcpy(newDoing.taskId, dj["taskId"] | "", sizeof(newDoing.taskId));
+      strlcpy(newDoing.title, dj["title"] | "", sizeof(newDoing.title));
+      newDoing.startedEpoch = parseIsoUtc(dj["startedAt"] | "");
+      newDoing.plannedMinutes = dj["plannedMinutes"] | 0;
+      const int64_t srvNow = parseIsoUtc(dj["now"] | (doc["now"] | ""));
+      if (srvNow > 0) newDoing.clockSkewSec = (int32_t)(srvNow - (int64_t)time(nullptr));
     }
-    openN++;
   }
 
+  // Parse witness events (`let_go`, `added`). Baseline on first fetch announces nothing.
+  uint8_t addedN = 0, letGoN = 0;
+  bool oneAgent = true;
+  char addTitle[112] = "", addWho[28] = "", letGoTitle[112] = "";
+  uint32_t maxEvRev = lastEventRev;
+
+  for (JsonObject ev : doc["events"].as<JsonArray>()) {
+    const uint32_t seq = ev["seq"] | 0;
+    if (seq > maxEvRev) maxEvRev = seq;
+    if (!eventBaseline || seq <= lastEventRev) continue;
+    const char *kind = ev["kind"] | "";
+    if (strcmp(kind, "added") == 0) {
+      const bool agent = strcmp(ev["actor"] | "", "agent") == 0;
+      const char *name = agent ? (ev["actorName"] | "Claude") : "";
+      if (!addedN) {
+        strlcpy(addTitle, ev["title"] | "", sizeof(addTitle));
+        strlcpy(addWho, name, sizeof(addWho));
+      } else if (strncmp(addWho, name, sizeof(addWho) - 1) != 0) {
+        oneAgent = false;
+      }
+      addedN++;
+    } else if (strcmp(kind, "let_go") == 0) {
+      if (!letGoN) strlcpy(letGoTitle, ev["title"] | "", sizeof(letGoTitle));
+      letGoN++;
+    }
+  }
+  eventBaseline = true;
+  if (rev > maxEvRev) maxEvRev = rev;
+  lastEventRev = maxEvRev;
+
   xSemaphoreTake(lock, portMAX_DELAY);
-  // Done = the server's list plus completions from this orb still in flight.
-  static OrbTask *done = psTasks();
+
+  // Done = server's done-today list plus completions from this orb still in flight.
   uint8_t doneN = 0;
-  for (uint8_t i = 0; i < serverDoneN; i++) done[doneN++] = serverDone[i];
+  for (uint8_t i = 0; i < serverDoneN && doneN < MAX_TASKS; i++) done[doneN++] = serverDone[i];
   for (uint8_t i = 0; i < doneCount && doneN < MAX_TASKS; i++) {
     bool known = false;
     for (uint8_t k = 0; k < serverDoneN; k++) if (strcmp(serverDone[k].id, doneList[i].id) == 0) known = true;
     if (!known) { done[doneN] = doneList[i]; done[doneN].done = true; doneN++; }
   }
 
-  n = mergeSlots(slots, slotN, MAX_TASKS, done, doneN, open, openN, fresh);
+  const uint8_t mergedN = mergeSlots(slots, slotN, MAX_TASKS, done, doneN, open, openN, fresh);
+  memcpy(board.tasks, fresh, sizeof(OrbTask) * mergedN);
+  board.count = mergedN;
+  board.doneKnown = true;
 
-  memcpy(board.tasks, fresh, sizeof(OrbTask) * n);
-  board.count = n;
-  board.openTotal = today["total"] | openN;
-  board.doneKnown = strcmp(serverDoneDay, day) == 0;
-  if (waitOk) {
-    // Keep what was handled here and is still in flight, so it stays filled.
-    static ReviewItem *was = (ReviewItem *)heap_caps_calloc(MAX_REVIEW, sizeof(ReviewItem), MALLOC_CAP_SPIRAM);
-    static WaitKey *keys = (WaitKey *)heap_caps_calloc(MAX_KEYS, sizeof(WaitKey), MALLOC_CAP_SPIRAM);
-    const uint8_t wasN = board.reviewN;
-    memcpy(was, board.review, sizeof(ReviewItem) * wasN);
-    uint8_t keyN = 0;
-    board.reviewN = 0;
-    board.reviewCount = 0;
-    board.questionCount = 0;
-    auto take = [&](JsonObject o, bool question) {
-      const char *id = o["id"] | "";
-      // A task that waits for both is one row: the question wins.
-      if (!question)
-        for (uint8_t k = 0; k < keyN; k++) if (keys[k].question && strcmp(keys[k].id, id) == 0) return;
-      if (question) board.questionCount++;
-      else board.reviewCount++;
-      if (keyN < MAX_KEYS) {
-        WaitKey &w = keys[keyN++];
-        strlcpy(w.id, id, sizeof(w.id));
-        w.question = question;
-        if (question) snprintf(w.key, sizeof(w.key), "q%s:%u", id, o["turnSeq"] | 0);
-        else snprintf(w.key, sizeof(w.key), "r%s:%s", id, o["reviewAt"] | "");
+  JsonObject sum = doc["summary"];
+  board.openTotal = sum["openCount"] | openN;
+  board.doneTodayCount = sum["doneTodayCount"] | doneN;
+  board.letGoTodayCount = sum["letGoTodayCount"] | 0;
+  board.reviewCount = sum["reviewCount"] | 0;
+  board.questionCount = sum["questionCount"] | 0;
+  board.workingCount = sum["workingCount"] | 0;
+  board.dueTodayCount = sum["dueTodayCount"] | 0;
+  board.pastDueCount = sum["pastDueCount"] | 0;
+
+  // Keep optimistic Do state if a Do verb is still queued in flight.
+  bool doInFlight = false;
+  for (uint8_t i = 0; i < pendingCount; i++)
+    if (pending[i].verb == V_DO_START || pending[i].verb == V_DO_STOP) doInFlight = true;
+  if (!doInFlight) board.doing = newDoing;
+
+  // Attention queue (Questions first, then Finished work).
+  static ReviewItem *was = (ReviewItem *)heap_caps_calloc(MAX_REVIEW, sizeof(ReviewItem), MALLOC_CAP_SPIRAM);
+  static WaitKey *keys = (WaitKey *)heap_caps_calloc(MAX_KEYS, sizeof(WaitKey), MALLOC_CAP_SPIRAM);
+  const uint8_t wasN = board.reviewN;
+  if (was) memcpy(was, board.review, sizeof(ReviewItem) * wasN);
+  uint8_t keyN = 0;
+  board.reviewN = 0;
+
+  for (JsonObject a : doc["attention"].as<JsonArray>()) {
+    const bool question = strcmp(a["kind"] | "", "question") == 0;
+    const char *id = a["taskId"] | "";
+    const char *evKey = a["eventKey"] | "";
+    if (keys && keyN < MAX_KEYS) {
+      WaitKey &w = keys[keyN++];
+      strlcpy(w.id, id, sizeof(w.id));
+      strlcpy(w.key, evKey, sizeof(w.key));
+      w.question = question;
+    }
+    if (board.reviewN >= MAX_REVIEW) continue;
+    ReviewItem &ri = board.review[board.reviewN++];
+    memset(&ri, 0, sizeof(ri));
+    strlcpy(ri.t.id, id, sizeof(ri.t.id));
+    strlcpy(ri.t.title, a["title"] | "", sizeof(ri.t.title));
+    ri.t.review = true;
+    ri.question = question;
+    strlcpy(ri.note, a["prompt"] | "", sizeof(ri.note));
+    strlcpy(ri.key, a["reviewAt"] | "", sizeof(ri.key));
+    strlcpy(ri.eventKey, evKey, sizeof(ri.eventKey));
+    ri.turnSeq = a["turnSeq"] | 0;
+    ri.moreOptions = a["moreOptions"] | false;
+    if (question) {
+      for (JsonVariant v : a["options"].as<JsonArray>()) {
+        if (ri.optionN >= MAX_OPTIONS) { ri.moreOptions = true; break; }
+        strlcpy(ri.options[ri.optionN++], v | "", sizeof(ri.options[0]));
       }
-      if (board.reviewN >= MAX_REVIEW) return;
-      ReviewItem &ri = board.review[board.reviewN++];
-      memset(&ri, 0, sizeof(ri));
-      fillTask(ri.t, o);
-      ri.t.review = true;
-      ri.question = question;
-      strlcpy(ri.note, (question ? o["question"] : o["reviewNote"]) | "", sizeof(ri.note));
-      strlcpy(ri.key, o["reviewAt"] | "", sizeof(ri.key));
-      ri.turnSeq = o["turnSeq"] | 0;
-      if (question)
-        for (JsonVariant v : o["options"].as<JsonArray>()) {
-          if (ri.optionN >= MAX_OPTIONS) { ri.moreOptions = true; break; }
-          strlcpy(ri.options[ri.optionN++], v | "", sizeof(ri.options[0]));
-        }
+    }
+    if (was) {
       for (uint8_t k = 0; k < wasN; k++)
-        if (strcmp(was[k].t.id, id) == 0 && was[k].question == question && was[k].turnSeq == ri.turnSeq &&
-            strcmp(was[k].key, ri.key) == 0) setHandled(ri, was[k].handled);
-    };
-    for (JsonObject o : questions["tasks"].as<JsonArray>()) take(o, true);
-    for (JsonObject o : review["tasks"].as<JsonArray>()) take(o, false);
-    noteWaiting(keys, keyN);
+        if (strcmp(was[k].eventKey, ri.eventKey) == 0) setHandled(ri, was[k].handled);
+    }
   }
-  const char *accent = today["accent"]["dark"] | "";
-  // Colorful is several colors, not blue. Its key color is the brand's, as on
-  // the app's Magic Plus; a fruit the user picked is an override.
-  if (strcmp(today["accent"]["id"] | "", "colorful") == 0) accent = BRAND_ACCENT;
-  if (strlen(accent) == 7 && accent[0] == '#') {
-    const uint32_t v = strtoul(accent + 1, nullptr, 16);
-    const uint8_t r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
-    board.accent = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+  if (keys) noteWaiting(keys, keyN);
+
+  if (addedN) {
+    board.addedNew.seq++;
+    board.addedNew.n = addedN;
+    strlcpy(board.addedNew.title, addTitle, sizeof(board.addedNew.title));
+    strlcpy(board.addedNew.who, oneAgent ? addWho : "", sizeof(board.addedNew.who));
   }
+  if (letGoN) {
+    board.letGoNew.seq++;
+    board.letGoNew.n = letGoN;
+    strlcpy(board.letGoNew.title, letGoTitle, sizeof(board.letGoNew.title));
+  }
+
+  // Week ahead from the same single response.
+  if (doc["week"].is<JsonArray>()) {
+    uint8_t k = 0;
+    for (JsonObject w : doc["week"].as<JsonArray>()) {
+      if (k >= 7) break;
+      WeekDay &wd = board.week[k++];
+      memset(&wd, 0, sizeof(wd));
+      strlcpy(wd.date, w["date"] | "", sizeof(wd.date));
+      wd.count = w["count"] | 0;
+      wd.due = w["due"] | false;
+      for (JsonVariant t : w["titles"].as<JsonArray>()) {
+        if (wd.titleN >= 3) break;
+        strlcpy(wd.titles[wd.titleN++], t | "", sizeof(wd.titles[0]));
+      }
+    }
+    board.weekValid = k == 7;
+  }
+
+  board.accent = accent565;
+  board.dailyReviewH = drH;
+  board.dailyReviewM = drM;
+  board.quietFromH = qFrom;
+  board.quietToH = qTo;
+  board.revision = rev;
   strlcpy(board.today, day, sizeof(board.today));
   board.fetchedMs = millis();
   board.state = NET_READY;
   lockedBump();
   xSemaphoreGive(lock);
-  if (!completedOk) refreshSoon = true;
-  Serial.printf("today %s: %u open, %u done (%u from server), %u in review, %u questions, accent %s\n", day,
-                openN, doneN, serverDoneN, board.reviewCount, board.questionCount, accent[0] ? accent : "none");
+
+  Serial.printf("snapshot rev %lu (%s): %u open, %u done, %u let go, %u working, %u rev, %u q%s\n",
+                (unsigned long)rev, day, board.openTotal, board.doneTodayCount,
+                board.letGoTodayCount, board.workingCount, board.reviewCount, board.questionCount,
+                newDoing.active ? ", DOING" : "");
   return true;
 }
 
-// Sends one waiting verb. A refusal puts the task back.
+// ---------------- Pending writes ----------------
+
 static void sendPending() {
   PendingVerb p;
   xSemaphoreTake(lock, portMAX_DELAY);
@@ -716,16 +846,45 @@ static void sendPending() {
   p = pending[0];
   xSemaphoreGive(lock);
 
-  static const char *const PATHS[] = {"/complete", "/accept", "/send_back", "/answer"};
+  String path;
+  String body;
   JsonDocument req;
   req.to<JsonObject>();
-  String body;
-  if ((p.verb == V_ACCEPT || p.verb == V_SEND_BACK) && p.key[0]) req["reviewAt"] = (const char *)p.key;
-  if (p.verb == V_ANSWER) { req["option"] = p.option; req["inReplyTo"] = p.turnSeq; }
-  if (p.verb != V_COMPLETE) serializeJson(req, body);
-  const int code = authed("POST", String("/v1/tasks/") + p.id + PATHS[p.verb], body, nullptr);
+
+  switch (p.verb) {
+    case V_COMPLETE:
+      path = String("/v1/tasks/") + p.id + "/complete";
+      break;
+    case V_ACCEPT:
+      path = String("/v1/tasks/") + p.id + "/accept";
+      if (p.key[0]) req["reviewAt"] = (const char *)p.key;
+      serializeJson(req, body);
+      break;
+    case V_SEND_BACK:
+      path = String("/v1/tasks/") + p.id + "/send_back";
+      if (p.key[0]) req["reviewAt"] = (const char *)p.key;
+      serializeJson(req, body);
+      break;
+    case V_ANSWER:
+      path = String("/v1/tasks/") + p.id + "/answer";
+      req["option"] = p.option;
+      req["inReplyTo"] = p.turnSeq;
+      serializeJson(req, body);
+      break;
+    case V_DO_START:
+      path = String("/v1/tasks/") + p.id + "/do";
+      req["sessionId"] = (const char *)p.sessionId;
+      serializeJson(req, body);
+      break;
+    case V_DO_STOP:
+      path = String("/v1/tasks/do/") + p.sessionId + "/stop";
+      serializeJson(req, body);
+      break;
+  }
+
+  const int code = authed("POST", path, body, nullptr, nullptr, nullptr, nullptr, p.idemKey);
   const bool ok = code >= 200 && code < 300;
-  if (!ok && code < 0) { vTaskDelay(pdMS_TO_TICKS(2000)); return; }   // no answer: keep it queued
+  if (!ok && code < 0) { vTaskDelay(pdMS_TO_TICKS(2000)); return; }
 
   xSemaphoreTake(lock, portMAX_DELAY);
   memmove(&pending[0], &pending[1], sizeof(pending[0]) * (pendingCount - 1));
@@ -741,87 +900,27 @@ static void sendPending() {
       for (uint8_t i = 0; i < board.count; i++)
         if (strcmp(board.tasks[i].id, p.id) == 0) board.tasks[i].done = false;
     }
+    if (p.verb == V_DO_START && strcmp(board.doing.sessionId, p.sessionId) == 0) {
+      board.doing.active = false;
+    }
     for (uint8_t i = 0; i < board.reviewN; i++)
       if (strcmp(board.review[i].t.id, p.id) == 0) setHandled(board.review[i], HANDLED_NO);
     lockedBump();
   }
   xSemaphoreGive(lock);
-  Serial.printf("%s %s: %d\n", PATHS[p.verb] + 1, p.id, code);
-  if (!ok)
-    setError(code == 401   ? "Signed out of Septena"
+
+  Serial.printf("verb %s: %d\n", path.c_str(), code);
+  if (!ok) {
+    setError(code == 401 ? "Signed out of Septena"
              : code == 422 && p.verb != V_COMPLETE ? "Already handled elsewhere"
                            : "Could not save. Try again.");
+  }
+  forceFullFetch = true;
   refreshAsked = true;
 }
 
-// ---------------- Week ahead ----------------
-
-// "2026-11-24" + k days, through mktime at noon (no DST edge).
-static void addDays(const char *ymd, int k, char *out) {
-  int y = 0, m = 0, d = 0;
-  sscanf(ymd, "%d-%d-%d", &y, &m, &d);
-  struct tm t = {};
-  t.tm_year = y - 1900;
-  t.tm_mon = m - 1;
-  t.tm_mday = d + k;
-  t.tm_hour = 12;
-  t.tm_isdst = -1;
-  mktime(&t);
-  strftime(out, 11, "%Y-%m-%d", &t);
-}
-
-static bool fetchExtras() {
-  char day[11];
-  xSemaphoreTake(lock, portMAX_DELAY);
-  strlcpy(day, board.today, sizeof(day));
-  xSemaphoreGive(lock);
-  if (!day[0]) return false;
-
-  JsonDocument ufilter;
-  JsonObject uf = ufilter["tasks"].add<JsonObject>();
-  for (const char *k : {"title", "scheduled", "deadline"}) uf[k] = true;
-  JsonDocument up(&psram);
-  const int ucode = authed("GET", "/v1/tasks?view=upcoming&limit=200", "", &up, &ufilter);
-
-
-  static WeekDay week[7];
-  if (ucode == 200) {
-    memset(week, 0, sizeof(week));
-    for (uint8_t k = 0; k < 7; k++) addDays(day, k + 1, week[k].date);
-    for (JsonObject o : up["tasks"].as<JsonArray>()) {
-      const char *sch = o["scheduled"] | "";
-      const char *dl = o["deadline"] | "";
-      for (uint8_t k = 0; k < 7; k++) {
-        WeekDay &w = week[k];
-        if (strncmp(sch, w.date, 10) == 0) {
-          w.count++;
-          if (w.titleN < 3) strlcpy(w.titles[w.titleN++], o["title"] | "", sizeof(w.titles[0]));
-        }
-        if (strncmp(dl, w.date, 10) == 0) w.due = true;
-      }
-    }
-  }
-  // Deadlines in the week on tasks that sit on Today count too.
-  xSemaphoreTake(lock, portMAX_DELAY);
-  if (ucode == 200) {
-    for (uint8_t i = 0; i < board.count; i++)
-      for (uint8_t k = 0; k < 7; k++)
-        if (board.tasks[i].deadline[0] && strcmp(board.tasks[i].deadline, week[k].date) == 0) week[k].due = true;
-    memcpy(board.week, week, sizeof(week));
-    board.weekValid = true;
-  }
-  lockedBump();
-  xSemaphoreGive(lock);
-  Serial.printf("week: %s\n", ucode == 200 ? "ok" : "failed");
-  return ucode == 200;
-}
-
 // ---------------- Live ----------------
-//
-// GET /v1/tasks/live (septena docs/COMPANION_DEVICES_SPEC.md section 4): a
-// WebSocket that sends {"rev":n} on every change to the account. It carries no
-// data; the orb refetches. Without it the orb polls. A client this small does
-// not need a library: text frames in, masked text and pongs out.
+
 static WiFiClientSecure liveTls;
 static bool liveUp = false;
 static uint32_t liveNext = 0, liveBackoff = 5000, livePingAt = 0, liveHeardAt = 0;
@@ -851,7 +950,6 @@ static bool liveSend(uint8_t opcode, const uint8_t *data, uint8_t n) {
   return liveTls.write(f, 6 + n) == (size_t)(6 + n);
 }
 
-// Exactly n bytes, or false after two seconds.
 static bool liveRead(uint8_t *out, size_t n) {
   const uint32_t t0 = millis();
   size_t got = 0;
@@ -869,15 +967,14 @@ static bool liveRead(uint8_t *out, size_t n) {
 static void liveConnect() {
   if (ensureAccess() != ACCESS_OK) { liveNext = millis() + 30000; return; }
   liveTls.setCACert(SEPTENA_ROOT_CA);
-  if (!liveTls.connect(SEPTENA_HOST, 443, 8000)) { liveFail("connect"); return; }
+  if (!liveTls.connect(apiHost.c_str(), 443, 8000)) { liveFail("connect"); return; }
   uint8_t key[16];
   esp_fill_random(key, sizeof(key));
-  String req = "GET /v1/tasks/live HTTP/1.1\r\nHost: " SEPTENA_HOST
+  String req = "GET /v1/tasks/live HTTP/1.1\r\nHost: " + apiHost +
                "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
                "X-Septena-Client: " SEPTENA_CLIENT "\r\nSec-WebSocket-Key: ";
   req += base64::encode(key, sizeof(key)) + "\r\nAuthorization: Bearer " + accessToken + "\r\n\r\n";
   if (liveTls.write((const uint8_t *)req.c_str(), req.length()) != req.length()) { liveFail("write"); return; }
-  // The response head, byte by byte up to the blank line.
   char head[16] = "";
   uint16_t at = 0;
   uint32_t tail = 0;
@@ -889,11 +986,10 @@ static void liveConnect() {
     tail = tail << 8 | c;
     if (tail == 0x0D0A0D0A) break;
   }
-  const int code = atoi(head + 9);   // "HTTP/1.1 101"
+  const int code = atoi(head + 9);
   if (code != 101) {
     Serial.printf("live: refused %d\n", code);
     if (code == 401) accessToken = "";
-    // Not deployed, or not in the plan: polling does the work.
     liveDown("refused", code == 404 || code == 402 || code == 403 ? LIVE_ABSENT_MS : 60000);
     return;
   }
@@ -929,12 +1025,11 @@ static void liveStep() {
     if (op == 9) { liveSend(10, body, n < 125 ? n : 125); continue; }
     if (op != 1) continue;
     const char *r = strstr((const char *)body, "\"rev\":");
-    if (!r) continue;                // "pong"
+    if (!r) continue;
     const long rev = atol(r + 6);
     if (rev == lastRev) continue;
     lastRev = rev;
     refreshAsked = true;
-    extrasAsked = true;
   }
   if (!liveTls.connected()) { liveFail("lost"); return; }
   if (millis() - liveHeardAt > LIVE_DEAD_MS) { liveFail("silent"); return; }
@@ -973,10 +1068,6 @@ static void setSetup(const char *ap, const char *pass, const char *note) {
   xSemaphoreGive(lock);
 }
 
-// The device opens a hotspot "septena-XXXX" with a random 8-digit password,
-// both on the screen; a phone that joins it gets the setup page. Copied from
-// tinytram (a1471c4). It ends when the device joins a network, when BOOT is
-// held again, or after the timeout when it already knows networks.
 static const uint32_t SETUP_TIMEOUT_MS = 5 * 60 * 1000;
 
 static void runSetup(const char *why) {
@@ -1037,7 +1128,7 @@ static void netTask(void *) {
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("septena-orb");
   loadNetworks();
-  configTzTime(TZ_POSIX, "pool.ntp.org", "time.google.com");
+  configTzTime(TZ_POSIX_FALLBACK, "pool.ntp.org", "time.google.com");
   tls.setCACert(SEPTENA_ROOT_CA);
   uint32_t joinSince = millis();
   uint32_t nextFetch = 0;
@@ -1063,7 +1154,6 @@ static void netTask(void *) {
       everConnected = true;
       Serial.printf("wifi: %s %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
     }
-    // TLS checks certificate dates, so nothing talks to Septena before NTP.
     if (!timeValid()) {
       setState(NET_NO_TIME);
       vTaskDelay(pdMS_TO_TICKS(500));
@@ -1084,20 +1174,12 @@ static void netTask(void *) {
       board.fetching = true;
       lockedBump();
       xSemaphoreGive(lock);
-      const bool ok = fetchToday();
-      if (ok) fetchAdded();
+      const bool ok = fetchSnapshot();
       xSemaphoreTake(lock, portMAX_DELAY);
       board.fetching = false;
       lockedBump();
       xSemaphoreGive(lock);
-      nextFetch = millis() + (!ok || refreshSoon ? FETCH_RETRY_MS : liveUp ? FETCH_LIVE_MS : FETCH_EVERY_MS);
-      refreshSoon = false;
-    }
-    static uint32_t nextExtras = 0;
-    if (board.fetchedMs && (extrasAsked || (int32_t)(millis() - nextExtras) >= 0)) {
-      extrasAsked = false;
-      const bool ok = fetchExtras();
-      nextExtras = millis() + (ok ? EXTRAS_EVERY_MS : FETCH_RETRY_MS);
+      nextFetch = millis() + (!ok ? FETCH_RETRY_MS : liveUp ? FETCH_LIVE_MS : FETCH_EVERY_MS);
     }
     if (board.fetchedMs) liveStep();
     vTaskDelay(pdMS_TO_TICKS(100));
@@ -1109,9 +1191,9 @@ void netBegin() {
   doneList = psTasks();
   prefs.begin("septena", true);
   refreshToken = prefs.getString("refresh", "");
+  apiHost = prefs.getString("host", SEPTENA_HOST);
+  if (!apiHost.length()) apiHost = SEPTENA_HOST;
   prefs.end();
-  Serial.printf("auth: %s\n", refreshToken.length() ? "have a session" : "not signed in");
-  // TLS needs a deep stack. Core 0, next to the Wi-Fi stack; the face runs
-  // on the Arduino loop (core 1).
+  Serial.printf("auth: %s (host %s)\n", refreshToken.length() ? "have a session" : "not signed in", apiHost.c_str());
   xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 1, nullptr, 0);
 }

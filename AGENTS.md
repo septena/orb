@@ -29,18 +29,20 @@ on the laptop's USB, so this does not go to mz-mini.
 
 ## Backend contract
 
-The REST surface is `backend/src/api/tasksRest.ts` in the septena repo, and
-sign-in is the device code flow (`/v1/auth/device/start` + `/poll`, ADR
-0016). The orb holds a full app session: refresh token in NVS namespace
-`septena`, access token in RAM. A refresh is a rotation: the new refresh
-token is written before anything else. 401 on refresh means signed out, and
-the orb shows a new code.
+The orb is a reference client of Septena's open Companion Snapshot API
+(`GET /v1/companion/snapshot`, septena CD5 `#979`), paired with the live
+revision socket (`/v1/tasks/live`) and deliberate-gesture verb routes in
+`backend/src/api/tasksRest.ts`. Sign-in is the device code flow
+(`/v1/auth/device/start` + `/poll`, ADR 0016): refresh token in NVS namespace
+`septena`, access token in RAM. A refresh is a rotation: the new refresh token
+is written before anything else. 401 on refresh means signed out, and the orb
+shows a new code. The server host defaults to `SEPTENA_HOST` and can be
+overridden via NVS `septena.host`.
 
-Task rules stay on the server. The orb never decides what is on Today or in
-Review. Two thresholds do live in `face.cpp`: stuck at 7 days on Today, and
-overdue, due today or due within 7 days from the deadline and the server's
-`today`. Do not add a third.
-Move one to the server instead.
+Task rules stay strictly on the server. Zero local thresholds live in
+`face.cpp`: `dueState`, `stuck`, `working`, `workedOnToday`, `waitingOn`,
+`doing`, `account.posixTz`, `dailyReviewTime`, and typed witness `events` all
+come from the snapshot.
 
 ## Before you build
 

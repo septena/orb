@@ -12,11 +12,12 @@ enum View : uint8_t { VIEW_TODAY = 0, VIEW_WEEK, VIEW_REVIEW, VIEW_COUNT };
 
 struct UiState {
   View view = VIEW_TODAY;
-  int16_t sel = -1;            // Today: the open task, -1 = the ring
+  int16_t sel = -1;            // Today: the open task, -1 = home / active Do
   int16_t weekSel = 0;         // Week: the day, 0 = tomorrow
   int16_t reviewSel = 0;       // Review: the item
   int8_t pick = -1;            // Review: the chosen row, -1 = none (a review's default is Accept)
-  char pinId[16] = "";         // Today: the task pinned as the one to do now
+  bool doMenu = false;         // Active Do: tapped center -> Stop for now / Keep going
+  uint32_t doPulseAt = 0;      // Planned Do length ended: one calm ripple
   float hold = 0;              // 0..1 hold progress
   uint32_t completedAt = 0;    // millis() of the last completion, 0 = none
   uint32_t refreshAt = 0;      // millis() of a refresh asked by a button, 0 = none
@@ -27,6 +28,10 @@ struct UiState {
   uint8_t ghostN = 0;
   char ghostTitle[112] = "";
   uint32_t ghostAt = 0;
+  // A task let go on another device (manual cancel or sweep): named for a moment.
+  char letGoTitle[112] = "";
+  uint8_t letGoN = 0;
+  uint32_t letGoAt = 0;
   // A task created on another device or by an agent: named for a moment.
   char addTitle[112] = "";
   char addWho[28] = "";        // the agent, empty = you
@@ -58,12 +63,13 @@ int16_t faceSegmentAt(uint8_t n, int16_t x, int16_t y);
 // The choice row of a waiting item under the touch, or -1.
 int8_t faceChoiceAt(const ReviewItem &r, int16_t x, int16_t y);
 uint8_t faceChoiceCount(const ReviewItem &r);
-// The pinned task's slot, or -1 when nothing is pinned or it is done.
-int16_t facePinned(const Snapshot &s, const UiState &ui);
-// How long the ghost check shows: the app's completion settle window
+// The choice row on the active Do menu (0 = Stop for now, 1 = Keep going), or -1.
+int8_t faceDoMenuAt(int16_t x, int16_t y);
+// How long a witness moment shows: the app's completion settle window
 // (septena registry/tokens.json motion.completion.settleDelayMs, src/motion.h).
 static const uint32_t GHOST_MS = MOTION_SETTLE_DELAY_MS;
 bool faceGhosting(const UiState &ui, uint32_t ms);
+bool faceLettingGo(const UiState &ui, uint32_t ms);
 bool faceAdding(const UiState &ui, uint32_t ms);
 // True while a card is up.
 static inline bool faceCard(const UiState &ui) { return ui.cardAt != 0; }
