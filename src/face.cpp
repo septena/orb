@@ -23,6 +23,7 @@ static constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
 static const uint16_t BLACK = 0;
 static const uint16_t INK = rgb(0xF4, 0xF3, 0xEF);
 static const uint16_t MUTED = rgb(0x9A, 0x96, 0x8F);
+static const uint16_t CHECKBOX = rgb(0x82, 0x7F, 0x7A);   // canonical neutral checkbox gray
 static const uint16_t FAINT = rgb(0x5E, 0x5C, 0x58);
 static const uint16_t OPEN = rgb(0x4A, 0x49, 0x46);
 static const uint16_t TRACK = rgb(0x2A, 0x2A, 0x28);
@@ -34,7 +35,7 @@ static const uint16_t STARRED = rgb(0xFF, 0xD6, 0x0A);
 static const int16_t CX = SCR_W / 2, CY = SCR_H / 2;
 // Bands, in px from the center.
 static const float RING_IN = 185, RING_OUT = 215;       // the task / timer ring
-static const float HOLLOW = 3.0f;                       // open-task outline width
+static const float HOLLOW = 2.6f;                       // open-checkbox outline width
 static const float DUE_IN = 176.5f, DUE_OUT = 180;      // deadline line, just inside the ring
 static const float SEL_IN = 221, SEL_OUT = 226;         // selection mark
 static const float MARK_R = (RING_IN + RING_OUT) / 2, MARK_DOT = 4.5f;
@@ -150,13 +151,16 @@ static inline uint8_t edgeAlpha(float r, float in, float out) {
 }
 
 // Color of one Today segment (server-decided flags only; no local thresholds).
+// Mirrors TaskCheckbox.swift: open boxes stay neutral gray; completed boxes
+// fill with the user's accent.
 static uint16_t segColor(const Snapshot &s, const OrbTask &t) {
   if (t.done) return s.accent;
   if (t.review) return INK;
-  if (t.waitingOn[0]) return MUTED;     // #28: delegated to a person
-  if (t.inbox) return MUTED;
+  if (t.working) return s.accent;       // #25: active agent working breathes in accent
+  if (t.waitingOn[0]) return FAINT;     // #28: delegated to a person recedes slightly
+  if (t.inbox) return FAINT;
   if (t.stuck) return STUCK;            // server-decided stuck (#21)
-  return s.accent;
+  return CHECKBOX;
 }
 
 static bool segHollow(const OrbTask &t) { return !t.done && !t.review; }
@@ -268,6 +272,8 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
   float a0[MAX_TASKS], a1[MAX_TASKS];
   layout(n, a0, a1);
   const float hollowW = n > 24 ? 2.0f : HOLLOW;
+  const float rMid = (RING_IN + RING_OUT) * 0.5f;
+  const float hr = (RING_OUT - RING_IN) * 0.5f;
   for (uint32_t k = 0; k < pxCount; k++) {
     const RingPx &p = px[k];
     const float r = p.r16 / 16.0f;
@@ -276,25 +282,32 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
       if (seg < 0 || seg >= n) continue;
       const float turn = p.ang / 65536.0f;
       const float arc = 2 * (float)M_PI * r;
-      const float dS = (turn - a0[seg]) * arc, dE = (a1[seg] - turn) * arc;
-      const uint8_t aR = edgeAlpha(r, RING_IN, RING_OUT);
-      const uint8_t aA = edgeAlpha(dS < dE ? dS : dE, 0, 1e6f);
-      uint8_t a = aR < aA ? aR : aA;
+      const float segMid = (a0[seg] + a1[seg]) * 0.5f;
+      const float hs = (a1[seg] - a0[seg]) * 0.5f * arc;
+      const float dr = fabsf(r - rMid);
+      const float ds = fabsf(turn - segMid) * arc;
+      // Canonical checkbox corner radius: 25% of the shorter box side (0.5 * half-side).
+      const float minH = hr < hs ? hr : hs;
+      const float cr = fminf(7.5f, minH * 0.5f);
+      const float qr = dr - (hr - cr);
+      const float qs = ds - (hs - cr);
+      const float d = (qr > 0.0f && qs > 0.0f)
+                          ? (sqrtf(qr * qr + qs * qs) - cr)
+                          : ((qr > qs ? qr : qs) - cr);
+      const float outer = fminf(1.0f, fmaxf(0.0f, 0.5f - d));
+      if (outer <= 0.0f) continue;
+      float al = outer;
       if (st[seg].hollow) {
-        uint8_t o = edgeAlpha(r, RING_IN, RING_IN + hollowW);
-        const uint8_t o2 = edgeAlpha(r, RING_OUT - hollowW, RING_OUT);
-        const uint8_t o3 = edgeAlpha(dS, 0, hollowW);
-        const uint8_t o4 = edgeAlpha(dE, 0, hollowW);
-        if (o2 > o) o = o2;
-        if (o3 > o) o = o3;
-        if (o4 > o) o = o4;
+        const float inner = fminf(1.0f, fmaxf(0.0f, d + hollowW + 0.5f));
+        al = outer < inner ? outer : inner;
         if (st[seg].fill > 0) {
           const float top = RING_IN + st[seg].fill * (RING_OUT - RING_IN);
-          const uint8_t f = edgeAlpha(r, RING_IN, top);
-          if (f > o) o = f;
+          const float fillA = fminf(1.0f, fmaxf(0.0f, top - r + 0.5f));
+          const float clipped = outer < fillA ? outer : fillA;
+          if (clipped > al) al = clipped;
         }
-        if (o < a) a = o;
       }
+      const uint8_t a = (uint8_t)(al * 255.0f);
       if (a) fb[p.idx] = blend565(fb[p.idx], colors[seg], a);
     } else if (r >= DUE_IN - 1 && r <= DUE_OUT + 1) {
       const float turn = p.ang / 65536.0f;
