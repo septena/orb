@@ -1,6 +1,7 @@
 // Drawing the orb. Every screen is a function of the snapshot and the UI
 // state; nothing here talks to the network.
 #pragma once
+#include "motion.h"
 
 #include <Arduino.h>
 
@@ -59,8 +60,9 @@ int8_t faceChoiceAt(const ReviewItem &r, int16_t x, int16_t y);
 uint8_t faceChoiceCount(const ReviewItem &r);
 // The pinned task's slot, or -1 when nothing is pinned or it is done.
 int16_t facePinned(const Snapshot &s, const UiState &ui);
-// How long the ghost check shows (the Mac list's KitMotion.settleDelay).
-static const uint32_t GHOST_MS = 2500;
+// How long the ghost check shows: the app's completion settle window
+// (septena registry/tokens.json motion.completion.settleDelayMs, src/motion.h).
+static const uint32_t GHOST_MS = MOTION_SETTLE_DELAY_MS;
 bool faceGhosting(const UiState &ui, uint32_t ms);
 bool faceAdding(const UiState &ui, uint32_t ms);
 // True while a card is up.

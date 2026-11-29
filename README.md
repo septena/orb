@@ -36,8 +36,8 @@ What happens elsewhere shows on an idle ring, one thing at a time:
 | --- | --- |
 | an agent hands work over | a circle opens across the ring; a card with the title and note for 8 s. Hold to accept, tap to open Review |
 | an agent asks a question | the same circle and a card with the question; tap to see the answers |
-| a task is added by you or an agent | its slot opens; "Added" or "Added by Claude" and the title for 2.5 s |
-| a task is done | its slot fills; "Just done" and the title for 2.5 s |
+| a task is added by you or an agent | its slot opens; "Added" or "Added by Claude" and the title for 3 s |
+| a task is done | its slot fills with the app's stamp ring; "Just done" and the title for 3 s |
 
 At night only the ring and the count change.
 
