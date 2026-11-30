@@ -1570,60 +1570,64 @@ static void drawQuad4x(const float vx[4], const float vy[4], uint16_t col) {
 }
 
 // Full-bleed vector Septena dial: the entire 466x466 round AMOLED glass IS the
-// canonical app icon (outer bezel ring at RING_OUT, six 7-day radial ticks,
-// 12 o'clock Persimmon north chevron, and bold center checkmark).
+// canonical app icon, tuned with delicate horological proportions for physical
+// desk scale (hairline bezel rim, slender 7-day baton ticks, crisp north
+// chevron, and refined center checkmark).
 static void drawBoot(const char *status, const char *foot, uint16_t accent, uint32_t ms) {
   const float k = 215.5f / 353.0f;  // maps canonical 353-unit dial rim to RING_OUT (215.5 px)
-  const uint16_t dialRingCol = rgb(0x7E, 0x7E, 0x84);
-  const uint16_t dialTickBase = rgb(0x5E, 0x5E, 0x66);
-  const uint16_t dialTickLit = rgb(0x9E, 0x9E, 0xA6);
+  const uint16_t dialRingCol = rgb(0x64, 0x64, 0x6A);
+  const uint16_t dialTickBase = rgb(0x4E, 0x4E, 0x56);
+  const uint16_t dialTickLit = rgb(0x8A, 0x8A, 0x94);
   const uint16_t brand = accent ? accent : rgb(0xFF, 0x77, 0x38);
   const float breath = 0.88f + 0.12f * (0.5f + 0.5f * sinf(ms / 900.0f));
   const uint16_t brandLive = blend565(BLACK, brand, (uint8_t)(breath * 255.0f));
 
-  // 1. Crisp hairline outer dial ring kissing the edge of the glass (r = 213.2..217.6).
+  // 1. Hairline outer dial ring kissing the edge of the glass (2.2 px stroke).
   if (px) {
     uint16_t *fb = gfx->fb();
     for (uint32_t i = 0; i < pxCount; i++) {
       const float r = px[i].r16 / 16.0f;
-      if (r < 212.0f || r > 219.0f) continue;
-      const uint8_t a = edgeAlpha(r, 213.3f, 217.7f);
+      if (r < 213.0f || r > 218.0f) continue;
+      const uint8_t a = edgeAlpha(r, 214.4f, 216.6f);
       if (a) fb[px[i].idx] = blend565(fb[px[i].idx], dialRingCol, a);
     }
   }
 
-  // 2. Six radial rounded-cap tick marks (the 7-day Septena dial, n = 1..6)
-  //    with a quiet clockwise shimmer so booting feels alive on OLED.
+  // 2. Six slender radial baton ticks (the 7-day Septena dial, n = 1..6)
+  //    with a quiet clockwise shimmer while connecting.
   const float phase = fmodf(ms / 2400.0f, 1.0f) * 7.0f;
   for (uint8_t n = 1; n <= 6; n++) {
     const float a = 2.0f * (float)M_PI * n / 7.0f;
     const float sa = sinf(a), ca = cosf(a);
-    const float r0 = 259.0f * k, r1 = 311.0f * k;
+    const float r0 = 166.0f, r1 = 194.0f;
     float d = fabsf(phase - (float)n);
     if (d > 3.5f) d = 7.0f - d;
     const float glow = d < 1.2f ? (1.0f - d / 1.2f) : 0.0f;
     const uint16_t tcol = blend565(dialTickBase, dialTickLit, (uint8_t)(glow * glow * 210.0f));
-    drawCapsule(CX + sa * r0, CY - ca * r0, CX + sa * r1, CY - ca * r1, 12.0f * k, tcol);
+    drawCapsule(CX + sa * r0, CY - ca * r0, CX + sa * r1, CY - ca * r1, 3.4f, tcol);
   }
 
-  // 3. 12 o'clock Persimmon north chevron.
-  const float cvx[4] = {CX + 0.0f, CX + 46.0f * k, CX + 0.0f, CX - 46.0f * k};
-  const float cvy[4] = {CY - 336.0f * k, CY - 233.0f * k, CY - 260.0f * k, CY - 233.0f * k};
+  // 3. Delicate 12 o'clock Persimmon north chevron.
+  const float cvTop = CY - 203.0f;
+  const float cvW = 19.0f, cvH = 44.0f, cvNotch = 32.0f;
+  const float cvx[4] = {CX, CX + cvW, CX, CX - cvW};
+  const float cvy[4] = {cvTop, cvTop + cvH, cvTop + cvNotch, cvTop + cvH};
   drawQuad4x(cvx, cvy, brandLive);
 
-  // 4. Bold center Persimmon checkmark, lifted slightly so the quiet status line
-  //    sits comfortably in the lower dial cavity between the 5 & 7 o'clock ticks.
-  const float cyOff = (status && status[0]) ? -10.0f : 0.0f;
-  const float x0 = CX + (377.0f - 512.0f) * k, y0 = CY + cyOff + (511.0f - 512.0f) * k;
-  const float x1 = CX + (460.0f - 512.0f) * k, y1 = CY + cyOff + (597.0f - 512.0f) * k;
-  const float x2 = CX + (639.0f - 512.0f) * k, y2 = CY + cyOff + (426.0f - 512.0f) * k;
-  const float checkRad = 32.0f * k;
+  // 4. Refined center Persimmon checkmark (~74% scale, 22 px stroke), giving the
+  //    dial generous pitch-black breathing room on OLED.
+  const float ck = k * 0.74f;
+  const float cyOff = (status && status[0]) ? -12.0f : 0.0f;
+  const float x0 = CX + (377.0f - 512.0f) * ck, y0 = CY + cyOff + (511.0f - 512.0f) * ck;
+  const float x1 = CX + (460.0f - 512.0f) * ck, y1 = CY + cyOff + (597.0f - 512.0f) * ck;
+  const float x2 = CX + (639.0f - 512.0f) * ck, y2 = CY + cyOff + (426.0f - 512.0f) * ck;
+  const float checkRad = 11.0f;
   drawCapsule(x0, y0, x1, y1, checkRad, brandLive);
   drawCapsule(x1, y1, x2, y2, checkRad, brandLive);
 
   // 5. Whisper-quiet status tucked cleanly inside the lower dial cavity.
-  if (status && status[0]) txtCenter(inter_body, status, CX, CY + 104, MUTED);
-  if (foot && foot[0]) txtCenter(inter_small, foot, CX, CY + 128, HINT, 1);
+  if (status && status[0]) txtCenter(inter_body, status, CX, CY + 102, MUTED);
+  if (foot && foot[0]) txtCenter(inter_small, foot, CX, CY + 126, HINT, 1);
 }
 
 bool faceMoving(const UiState &ui, uint32_t ms) {
