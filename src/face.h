@@ -49,6 +49,10 @@ struct UiState {
   char fillIds[6][16] = {};
   uint8_t fillN = 0;
   uint32_t fillAt = 0;
+  // Ambient whisper: periodic silent cross-fade surfacing one actionable open
+  // task on an idle daytime Today face (no radial wave, no ring dimming).
+  char whisperId[16] = "";
+  uint32_t whisperAt = 0;
 };
 
 void faceBegin();
@@ -68,9 +72,13 @@ int8_t faceDoMenuAt(int16_t x, int16_t y);
 // How long a witness moment shows on the orb: 1.5x the app's settle window
 // (4.5 s = MOTION_SETTLE_DELAY_MS * 3 / 2) so a glance across the desk catches it.
 static const uint32_t GHOST_MS = (MOTION_SETTLE_DELAY_MS * 3) / 2;
+static const uint32_t WHISPER_SHOW_MS = 25000;   // calm 25 s dwell
+static const uint32_t WHISPER_FADE_MS = 700;     // slow dip-to-black cross-fade
 bool faceGhosting(const UiState &ui, uint32_t ms);
 bool faceLettingGo(const UiState &ui, uint32_t ms);
 bool faceAdding(const UiState &ui, uint32_t ms);
+bool faceWhispering(const UiState &ui, uint32_t ms);
+int16_t faceWhisperIndex(const Snapshot &s, const UiState &ui);
 // True while a card is up.
 static inline bool faceCard(const UiState &ui) { return ui.cardAt != 0; }
 // True while anything on screen is moving.

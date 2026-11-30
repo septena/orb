@@ -268,10 +268,12 @@ static Snapshot makeBaseSnapshot() {
     s.week[i].count = counts[i];
     s.week[i].due = dues[i];
   }
-  s.week[0].titleN = 3;
+  s.week[0].titleN = 5;
   strlcpy(s.week[0].titles[0], "Review PCB revision B", sizeof(s.week[0].titles[0]));
-  strlcpy(s.week[0].titles[1], "Prepare customer onboarding call", sizeof(s.week[0].titles[1]));
+  strlcpy(s.week[0].titles[1], "Customer onboarding call", sizeof(s.week[0].titles[1]));
   strlcpy(s.week[0].titles[2], "Test TRMNL e-ink snapshot", sizeof(s.week[0].titles[2]));
+  strlcpy(s.week[0].titles[3], "Order matte aluminum bezels", sizeof(s.week[0].titles[3]));
+  strlcpy(s.week[0].titles[4], "Write O3c changelog notes", sizeof(s.week[0].titles[4]));
 
   return s;
 }
@@ -464,6 +466,17 @@ int main(int argc, char **argv) {
     s.state = NET_CONNECTING;
     UiState ui = {};
     renderShot(outDir, "boot.png", s, ui, baseMs + 13000);
+  }
+
+  // 15. Ambient Whisper (periodic daytime surfacing of one curated open task)
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 10);
+    Snapshot s = makeBaseSnapshot();
+    UiState ui = {};
+    const uint32_t t = baseMs + 14000;
+    strlcpy(ui.whisperId, "t03", sizeof(ui.whisperId));
+    ui.whisperAt = t - 4000;  // steady dwell after smooth cross-fade
+    renderShot(outDir, "whisper.png", s, ui, t);
   }
 
   return 0;

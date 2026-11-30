@@ -14,7 +14,6 @@
 
 #include "board_display.h"
 #include "config.h"
-#include "icon.h"
 #include "text.h"
 
 static constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
@@ -24,6 +23,7 @@ static const uint16_t BLACK = 0;
 static const uint16_t INK = rgb(0xF4, 0xF3, 0xEF);
 static const uint16_t MUTED = rgb(0x9A, 0x96, 0x8F);
 static const uint16_t CHECKBOX = rgb(0x82, 0x7F, 0x7A);   // canonical neutral checkbox gray
+static const uint16_t HINT = rgb(0x7A, 0x77, 0x72);       // legible action footer hints
 static const uint16_t FAINT = rgb(0x5E, 0x5C, 0x58);
 static const uint16_t OPEN = rgb(0x4A, 0x49, 0x46);
 static const uint16_t TRACK = rgb(0x2A, 0x2A, 0x28);
@@ -253,7 +253,7 @@ static void drawMark(float mx, float my, bool star, uint16_t c) {
 }
 
 static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress, uint16_t progCol,
-                     uint32_t ms) {
+                     uint32_t ms, int16_t highlight = -1, uint8_t hlAlpha = 0) {
   if (!px) return;
   buildSegments(n);
   uint16_t *fb = gfx->fb();
@@ -266,6 +266,8 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
     if (st[i].breathe) c = blend565(BLACK, c, (uint8_t)(breath * 200));
     else if (st[i].working) c = blend565(BLACK, c, (uint8_t)(workBreath * 255));
     if (dim && i != sel) c = blend565(BLACK, c, 90);
+    else if (highlight >= 0 && i == highlight && hlAlpha > 0)
+      c = blend565(c, INK, (uint8_t)((uint16_t)hlAlpha * 145 / 255));
     colors[i] = c;
   }
   const uint16_t progAng = (uint16_t)(fminf(progress > 0 ? progress : 0, 0.9999f) * 65536.0f);
@@ -322,9 +324,14 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
       if (a) fb[p.idx] = blend565(fb[p.idx], c, a);
     } else if (r >= SEL_IN - 1 && r <= SEL_OUT + 1) {
       const int8_t seg = segAt[p.ang * BUCKETS >> 16];
-      if (seg < 0 || seg >= n || sel < 0 || seg != sel) continue;
-      const uint8_t a = edgeAlpha(r, SEL_IN, SEL_OUT);
-      if (a) fb[p.idx] = blend565(fb[p.idx], INK, a);
+      if (seg < 0 || seg >= n) continue;
+      if (sel >= 0 && seg == sel) {
+        const uint8_t a = edgeAlpha(r, SEL_IN, SEL_OUT);
+        if (a) fb[p.idx] = blend565(fb[p.idx], INK, a);
+      } else if (sel < 0 && highlight >= 0 && seg == highlight && hlAlpha > 0) {
+        const uint8_t a = (uint8_t)((uint16_t)edgeAlpha(r, SEL_IN, SEL_OUT) * hlAlpha / 255);
+        if (a) fb[p.idx] = blend565(fb[p.idx], INK, a);
+      }
     } else if (progress >= 0 && r >= PROG_IN - 1 && r <= PROG_OUT + 1) {
       const uint8_t a = edgeAlpha(r, PROG_IN, PROG_OUT);
       if (!a) continue;
@@ -374,7 +381,8 @@ static bool among(const char (*ids)[16], uint8_t n, const char *id) {
   return false;
 }
 
-static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, float progress, uint32_t ms) {
+static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, float progress, uint32_t ms,
+                          int16_t highlight = -1, uint8_t hlAlpha = 0) {
   static SegStyle st[MAX_TASKS];
   const bool growing = ui.growAt && ms - ui.growAt < GROW_MS;
   const bool filling = ui.fillAt && ms - ui.fillAt < FILL_MS;
@@ -390,7 +398,7 @@ static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, flo
     slotW[i] = growing && among(ui.growIds, ui.growN, t.id) ? g : 1;
   }
   slotsMoving = growing;
-  drawRing(st, s.count, sel, progress, s.accent, ms);
+  drawRing(st, s.count, sel, progress, s.accent, ms, highlight, hlAlpha);
   slotsMoving = false;
 }
 
@@ -561,6 +569,70 @@ bool faceLettingGo(const UiState &ui, uint32_t ms) {
 bool faceAdding(const UiState &ui, uint32_t ms) {
   return ui.addAt && ms - ui.addAt < GHOST_MS;
 }
+
+bool faceWhispering(const UiState &ui, uint32_t ms) {
+  return ui.whisperAt && ui.whisperId[0] && ms >= ui.whisperAt && ms - ui.whisperAt < WHISPER_SHOW_MS;
+}
+
+int16_t faceWhisperIndex(const Snapshot &s, const UiState &ui) {
+  if (!ui.whisperAt || !ui.whisperId[0]) return -1;
+  for (uint8_t i = 0; i < s.count; i++) {
+    const OrbTask &t = s.tasks[i];
+    if (strcmp(t.id, ui.whisperId) == 0) {
+      return (!t.done && !t.review) ? (int16_t)i : -1;
+    }
+  }
+  return -1;
+}
+
+static bool whisperFading(const UiState &ui, uint32_t ms) {
+  if (!faceWhispering(ui, ms)) return false;
+  const uint32_t el = ms - ui.whisperAt;
+  return el < WHISPER_FADE_MS || el > WHISPER_SHOW_MS - WHISPER_FADE_MS;
+}
+
+// Dip-to-black cross-fade envelope for Ambient Whisper:
+// - First half of fade-in: home fades out; second half: whisper fades in.
+// - Steady dwell: home=0, whisper=1, ringHl=1.
+// - Reverse on fade-out. Clock on top stays steady throughout.
+static void whisperEnvelope(const UiState &ui, uint32_t ms, float *homeKeep, float *whisperKeep, float *ringHl) {
+  if (!faceWhispering(ui, ms)) {
+    *homeKeep = 1.0f;
+    *whisperKeep = 0.0f;
+    *ringHl = 0.0f;
+    return;
+  }
+  const uint32_t el = ms - ui.whisperAt;
+  const uint32_t half = WHISPER_FADE_MS / 2;
+  if (el < WHISPER_FADE_MS) {
+    const float p = (float)el / (float)WHISPER_FADE_MS;
+    *ringHl = easeInOut(p);
+    if (el < half) {
+      *homeKeep = 1.0f - easeInOut((float)el / (float)half);
+      *whisperKeep = 0.0f;
+    } else {
+      *homeKeep = 0.0f;
+      *whisperKeep = easeInOut((float)(el - half) / (float)half);
+    }
+  } else if (el > WHISPER_SHOW_MS - WHISPER_FADE_MS) {
+    const uint32_t rem = WHISPER_SHOW_MS - el;
+    const float p = (float)rem / (float)WHISPER_FADE_MS;
+    *ringHl = easeInOut(p);
+    if (rem > half) {
+      *homeKeep = 0.0f;
+      *whisperKeep = easeInOut((float)(rem - half) / (float)half);
+    } else {
+      *homeKeep = 1.0f - easeInOut((float)rem / (float)half);
+      *whisperKeep = 0.0f;
+    }
+  } else {
+    *homeKeep = 0.0f;
+    *whisperKeep = 1.0f;
+    *ringHl = 1.0f;
+  }
+}
+
+static void shortDate(const char *ymd, char *out, size_t cap);
 
 // The app's stamp ring on each slot that just filled, done here or on
 // another device: one ring opening from the slot, from ringFromScale to
@@ -883,7 +955,7 @@ static void drawDo(const Snapshot &s, const UiState &ui, uint32_t ms) {
     if (!questions) snprintf(need, sizeof(need), "%u to review", reviews);
     else if (!reviews) snprintf(need, sizeof(need), "%u question%s", questions, questions == 1 ? "" : "s");
     else snprintf(need, sizeof(need), "%u need you", reviews + questions);
-    txtCenter(inter_body, need, CX, CY - 132, MUTED);
+    txtCenter(inter_small, need, CX, CY - 130, HINT, 1);
   }
 
   if (ui.doMenu) {
@@ -902,12 +974,12 @@ static void drawDo(const Snapshot &s, const UiState &ui, uint32_t ms) {
 
   char clock[8];
   clockText(clock, sizeof(clock));
-  txtCenter(inter_small, clock, CX, CY - 100, FAINT, 1);
-  txtCenter(inter_small, ui.hold > 0 ? "KEEP HOLDING" : "DOING", CX, CY - 72, s.accent, 2);
-  txtWrappedFn(inter_title, d.title, innerChord, CY - 24, 36, INK, 3);
-  txtCenter(inter_title, timeStr, CX, CY + 92, MUTED);
+  txtCenter(inter_body, clock, CX, CY - 102, MUTED);
+  txtCenter(inter_small, ui.hold > 0 ? "KEEP HOLDING" : "DOING", CX, CY - 70, s.accent, 2);
+  txtWrappedFn(inter_title, d.title, innerChord, CY - 22, 36, INK, 3);
+  txtCenter(inter_title, timeStr, CX, CY + 90, MUTED);
   txtCenter(inter_small, ui.hold > 0 ? "Release to cancel" : "Hold to finish  \xE2\x80\xA2  Tap to stop",
-            CX, CY + 126, ui.hold > 0 ? s.accent : FAINT, 1);
+            CX, CY + 124, ui.hold > 0 ? s.accent : HINT, 1);
   drawStatusLine(s, ui, ms);
 }
 
@@ -937,7 +1009,13 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
     return;
   }
 
-  drawTodayRing(s, ui, -1, -1, ms);
+  // Ambient whisper check (only when idle on daytime Today without witness moments).
+  const bool witnessActive = faceGhosting(ui, ms) || faceLettingGo(ui, ms) || faceAdding(ui, ms);
+  const int16_t whisperIdx = (!witnessActive && !isEvening(s)) ? faceWhisperIndex(s, ui) : -1;
+  float homeKeep = 1.0f, whisperKeep = 0.0f, ringHl = 0.0f;
+  if (whisperIdx >= 0) whisperEnvelope(ui, ms, &homeKeep, &whisperKeep, &ringHl);
+
+  drawTodayRing(s, ui, -1, -1, ms, whisperIdx, (uint8_t)(ringHl * 255.0f));
   drawStampPulse(s, ui, ms);
 
   if (faceGhosting(ui, ms)) {
@@ -989,6 +1067,63 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
       strlcpy(next, t.deadline, sizeof(next));
   }
 
+  // Ambient Whisper: calm periodic surfacing of one curated open Today task.
+  if (whisperIdx >= 0 && whisperKeep > 0.01f && open > 0) {
+    const OrbTask &wt = s.tasks[whisperIdx];
+    const uint8_t wa = (uint8_t)(whisperKeep * 255.0f);
+    char kicker[56] = "UP NEXT";
+    uint16_t kcol = MUTED;
+    char areaUp[40] = "";
+    if (wt.inbox) strlcpy(areaUp, "INBOX", sizeof(areaUp));
+    else if (wt.area[0]) upper(wt.area, areaUp, sizeof(areaUp));
+    if (wt.starred) {
+      if (areaUp[0]) snprintf(kicker, sizeof(kicker), "STARRED  \xE2\x80\xA2  %s", areaUp);
+      else strlcpy(kicker, "STARRED", sizeof(kicker));
+      kcol = STARRED;
+    } else if (areaUp[0]) {
+      strlcpy(kicker, areaUp, sizeof(kicker));
+    }
+    txtCenter(inter_small, kicker, CX, CY - 70, blend565(BLACK, kcol, wa), 2);
+
+    int16_t lines = 0;
+    for (const char *p = wt.title; *p && lines < 3; lines++) {
+      const char *nx;
+      int16_t xl;
+      if (!txtFitLine(inter_title, p, innerChord(CY - 18 + lines * 36, &xl), &nx)) break;
+      p = nx;
+    }
+    const int16_t top = CY - 10 - (lines > 1 ? (lines - 1) * 16 : 0);
+    txtWrappedFn(inter_title, wt.title, innerChord, top, 36, blend565(BLACK, INK, wa), 3);
+
+    char subLine[48] = "";
+    uint16_t subCol = MUTED;
+    if (wt.dueState == DUE_PAST && wt.deadline[0]) {
+      char when[16];
+      shortDate(wt.deadline, when, sizeof(when));
+      snprintf(subLine, sizeof(subLine), "Overdue (%s)", when);
+      subCol = s.accent;
+    } else if (wt.dueState == DUE_TODAY) {
+      strlcpy(subLine, "Due today", sizeof(subLine));
+      subCol = s.accent;
+    } else if (wt.workedOnToday) {
+      strlcpy(subLine, "Worked on today", sizeof(subLine));
+      subCol = s.accent;
+    }
+    if (subLine[0]) {
+      txtCenter(inter_body, subLine, CX, CY + 78, blend565(BLACK, subCol, wa));
+    }
+    char foot[40];
+    snprintf(foot, sizeof(foot), "%u of %u  \xE2\x80\xA2  Tap to open", open, s.count);
+    txtCenter(inter_small, foot, CX, subLine[0] ? CY + 108 : CY + 96, blend565(BLACK, HINT, wa), 1);
+    drawStatusLine(s, ui, ms);
+    return;
+  }
+  if (whisperIdx >= 0 && homeKeep <= 0.01f) {
+    drawStatusLine(s, ui, ms);
+    return;
+  }
+  const uint8_t ha = (uint8_t)(homeKeep * 255.0f);
+
   // Bottom notice pair: agent attention / working + deadline / aging, grouped tightly together.
   uint8_t reviews, questions;
   waitingCounts(s, &reviews, &questions);
@@ -1030,14 +1165,14 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
       snprintf(num, sizeof(num), "%u", s.letGoTodayCount);
       snprintf(sub, sizeof(sub), "let go  \xE2\x80\xA2  %u left", open);
     }
-    txtCenter(inter_big, num, CX, CY - 2, s.accent);
-    txtCenter(inter_body, sub, CX, CY + 32, INK);
+    txtCenter(inter_big, num, CX, CY - 2, blend565(BLACK, s.accent, ha));
+    txtCenter(inter_body, sub, CX, CY + 32, blend565(BLACK, INK, ha));
   } else {
     snprintf(num, sizeof(num), "%u", open);
     if (s.doneKnown) snprintf(sub, sizeof(sub), "of %u", s.count);
     else strlcpy(sub, "left", sizeof(sub));
-    txtCenter(inter_big, num, CX, CY - 2, INK);
-    txtCenter(inter_title, sub, CX, CY + 36, INK);
+    txtCenter(inter_big, num, CX, CY - 2, blend565(BLACK, INK, ha));
+    txtCenter(inter_title, sub, CX, CY + 36, blend565(BLACK, INK, ha));
   }
 
   // Second notice: overdue & due today accented (not red), grouped right under notice1.
@@ -1054,12 +1189,12 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   }
 
   if (notice1[0] && notice2[0]) {
-    txtCenter(inter_body, notice1, CX, CY + 82, col1);
-    txtCenter(inter_body, notice2, CX, CY + 108, col2);
+    txtCenter(inter_body, notice1, CX, CY + 82, blend565(BLACK, col1, ha));
+    txtCenter(inter_body, notice2, CX, CY + 108, blend565(BLACK, col2, ha));
   } else if (notice1[0]) {
-    txtCenter(inter_body, notice1, CX, CY + 92, col1);
+    txtCenter(inter_body, notice1, CX, CY + 92, blend565(BLACK, col1, ha));
   } else if (notice2[0]) {
-    txtCenter(inter_body, notice2, CX, CY + 92, col2);
+    txtCenter(inter_body, notice2, CX, CY + 92, blend565(BLACK, col2, ha));
   }
   drawStatusLine(s, ui, ms);
 }
@@ -1120,13 +1255,13 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
   } else if (t.deadline[0]) {
     snprintf(meta, sizeof(meta), "Due %s", when);
   }
-  if (meta[0] && !note[0]) txtCenter(inter_body, meta, CX, CY + 78, mcol);
+  if (meta[0] && !note[0]) txtCenter(inter_body, meta, CX, CY + 70, mcol);
 
   const char *hint = t.done      ? ""
                    : ui.hold > 0 ? "Keep holding"
                    : t.review    ? "Hold to accept"
                                  : "Hold to finish  \xE2\x80\xA2  Tap to Do";
-  if (hint[0]) txtCenter(inter_small, hint, CX, CY + 110, ui.hold > 0 ? s.accent : FAINT, 1);
+  if (hint[0]) txtCenter(inter_small, hint, CX, CY + 108, ui.hold > 0 ? s.accent : HINT, 1);
 }
 
 static const char *WEEKDAYS[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
@@ -1155,35 +1290,46 @@ static void drawWeek(const Snapshot &s, const UiState &ui, uint32_t ms) {
   for (uint8_t k = 0; k < 7; k++) {
     const WeekDay &w = s.week[k];
     st[k] = {s.accent, true, w.count ? 0.15f + 0.85f * w.count / most : 0, false, false, false,
-             (uint16_t)(w.due ? OVERDUE : 0), 0, 0};
+             (uint16_t)(w.due ? INK : 0), 0, 0};
   }
   const int16_t sel = ui.weekSel >= 0 && ui.weekSel < 7 ? ui.weekSel : 0;
   drawRing(st, 7, sel, -1, s.accent, ms);
   const WeekDay &w = s.week[sel];
   char name[24];
   dayName(w.date, name, sizeof(name));
-  txtCenter(inter_small, sel == 0 ? "TOMORROW" : "WEEK AHEAD", CX, CY - 104, MUTED, 2);
-  txtCenter(inter_title, name, CX, CY - 64, INK);
-  char cnt[32];
-  if (w.count) snprintf(cnt, sizeof(cnt), "%u task%s%s", w.count, w.count == 1 ? "" : "s", w.due ? ", a deadline" : "");
-  else strlcpy(cnt, w.due ? "A deadline" : "Nothing planned", sizeof(cnt));
-  txtCenter(inter_body, cnt, CX, CY - 32, w.due ? OVERDUE : MUTED);
-  int16_t y = CY + 6;
-  for (uint8_t i = 0; i < w.titleN; i++) {
+
+  // Compact 2-line top header so the wide center of the round glass holds up to 6 tasks.
+  char head[40];
+  if (w.count) snprintf(head, sizeof(head), "%s  \xE2\x80\xA2  %u%s", sel == 0 ? "TOMORROW" : "WEEK", w.count,
+                        w.due ? "  \xE2\x80\xA2  DUE" : "");
+  else snprintf(head, sizeof(head), "%s", sel == 0 ? "TOMORROW" : "WEEK AHEAD");
+  txtCenter(inter_small, head, CX, CY - 110, w.due ? s.accent : MUTED, 2);
+  txtCenter(inter_title, name, CX, CY - 76, INK);
+
+  if (!w.count) {
+    txtCenter(inter_body, w.due ? "A deadline" : "Nothing planned", CX, CY + 6, w.due ? s.accent : MUTED);
+    return;
+  }
+
+  // Start right across the widest chord of the dial (y = CY - 38 .. CY + 92).
+  const uint8_t maxRows = (w.count > MAX_WEEK_TITLES) ? (MAX_WEEK_TITLES - 1) : MAX_WEEK_TITLES;
+  const uint8_t showN = w.titleN < maxRows ? w.titleN : maxRows;
+  int16_t y = CY - 38;
+  for (uint8_t i = 0; i < showN; i++) {
     int16_t xl;
     const int16_t width = innerChord(y, &xl);
     const char *next;
-    const uint16_t len = txtFitLine(inter_body, w.titles[i], width - 10, &next);
+    const uint16_t len = txtFitLine(inter_body, w.titles[i], width - 12, &next);
     char line[72];
     strlcpy(line, w.titles[i], len + 1 < sizeof(line) ? len + 1 : sizeof(line));
     if (*next) strlcat(line, "\xE2\x80\xA6", sizeof(line));
     txtCenter(inter_body, line, CX, y, INK);
-    y += 28;
+    y += 26;
   }
-  if (w.count > w.titleN) {
+  if (w.count > showN) {
     char more[24];
-    snprintf(more, sizeof(more), "and %u more", w.count - w.titleN);
-    txtCenter(inter_small, more, CX, y, FAINT, 1);
+    snprintf(more, sizeof(more), "+ %u more", w.count - showN);
+    txtCenter(inter_small, more, CX, y + 4, HINT, 1);
   }
 }
 
@@ -1203,7 +1349,7 @@ static void drawItem(const Snapshot &s, const char *label, const OrbTask &t, con
   txtWrappedFn(inter_title, t.title, innerChord, top, 36, t.done ? MUTED : INK, maxTitle);
   if (note[0]) txtWrappedFn(inter_small, note, innerChord, CY + 34, 18, MUTED, 3);
   const char *hint = t.done ? doneHint : hold > 0 ? "Keep holding" : holdHint;
-  txtCenter(inter_small, hint, CX, CY + 118, t.done ? s.accent : hold > 0 ? s.accent : FAINT, 1);
+  txtCenter(inter_small, hint, CX, CY + 118, t.done ? s.accent : hold > 0 ? s.accent : HINT, 1);
 }
 
 static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
@@ -1239,7 +1385,7 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
     char line[112];
     strlcpy(line, t.title, len + 1u < sizeof(line) ? len + 1u : sizeof(line));
     if (*next) strlcat(line, "\xE2\x80\xA6", sizeof(line));
-    txtCenter(inter_small, line, CX, CY - 100, FAINT);
+    txtCenter(inter_small, line, CX, CY - 100, HINT);
     const int16_t room = (rowsTop(r) - 10 - (CY - 92)) / 24;
     txtWrappedFn(inter_body, r.note[0] ? r.note : t.title, innerChord, CY - 72, 24, INK, room > 0 ? room : 1);
   } else {
@@ -1252,7 +1398,7 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
                      : r.question ? "Hold to answer"
                      : pick == 0  ? "Hold to accept"
                                   : "Hold to send back";
-  txtCenter(inter_small, hint, CX, CY + 128, ui.hold > 0 ? s.accent : FAINT, 1);
+  txtCenter(inter_small, hint, CX, CY + 128, ui.hold > 0 ? s.accent : HINT, 1);
 }
 
 // Today cleared: the app's `.arc` flourish (CommitMotion.swift), orbiting the
@@ -1309,45 +1455,142 @@ static void drawCentered(const char *title, const char *l1, const char *l2, cons
   if (l1 && l1[0]) { txtCenter(inter_body, l1, CX, y, MUTED); y += 26; }
   if (l2 && l2[0]) { txtCenter(inter_body, l2, CX, y, MUTED); y += 26; }
   if (big && big[0]) { txtCenter(inter_code, big, CX, y + 46, bigCol); y += 70; }
-  if (foot && foot[0]) txtWrapped(inter_small, foot, CX - 140, y + 26, 280, 18, FAINT, 3, true);
+  if (foot && foot[0]) txtWrapped(inter_small, foot, CX - 140, y + 26, 280, 18, HINT, 3, true);
 }
 
-static void drawBoot(const char *status, const char *foot) {
+// Helper: paint an anti-aliased rounded-cap segment onto the framebuffer.
+static void drawCapsule(float ax, float ay, float bx, float by, float rad, uint16_t col) {
   uint16_t *fb = gfx->fb();
-  const int16_t x0 = CX - ICON_SIZE / 2, y0 = CY - ICON_SIZE / 2;
-  for (int16_t y = 0; y < ICON_SIZE; y++)
-    for (int16_t x = 0; x < ICON_SIZE; x++) {
-      const uint32_t i = (uint32_t)y * ICON_SIZE + x;
-      const uint8_t a = iconAlpha[i];
-      if (!a) continue;
-      uint16_t &dst = fb[(uint32_t)(y0 + y) * SCR_W + (x0 + x)];
-      dst = blend565(dst, icon565[i], a);
+  const int16_t x0 = (int16_t)fmaxf(0.0f, floorf(fminf(ax, bx) - rad - 2.0f));
+  const int16_t x1 = (int16_t)fminf((float)(SCR_W - 1), ceilf(fmaxf(ax, bx) + rad + 2.0f));
+  const int16_t y0 = (int16_t)fmaxf(0.0f, floorf(fminf(ay, by) - rad - 2.0f));
+  const int16_t y1 = (int16_t)fminf((float)(SCR_H - 1), ceilf(fmaxf(ay, by) + rad + 2.0f));
+  for (int16_t y = y0; y <= y1; y++) {
+    uint16_t *row = fb + (uint32_t)y * SCR_W;
+    for (int16_t x = x0; x <= x1; x++) {
+      const float d = distSeg(x + 0.5f, y + 0.5f, ax, ay, bx, by);
+      const float al = fminf(1.0f, fmaxf(0.0f, rad + 0.5f - d));
+      if (al <= 0.0f) continue;
+      row[x] = blend565(row[x], col, al >= 1.0f ? 255 : (uint8_t)(al * 255.0f));
     }
-  if (status && status[0]) txtCenter(inter_body, status, CX, CY - ICON_SIZE / 2 - 22, MUTED);
-  if (foot && foot[0]) txtCenter(inter_small, foot, CX, CY + ICON_SIZE / 2 + 32, FAINT, 1);
+  }
+}
+
+// Helper: paint a 4x4 supersampled 4-vertex polygon (north pointer chevron).
+static void drawQuad4x(const float vx[4], const float vy[4], uint16_t col) {
+  float minX = vx[0], maxX = vx[0], minY = vy[0], maxY = vy[0];
+  for (uint8_t i = 1; i < 4; i++) {
+    if (vx[i] < minX) minX = vx[i];
+    if (vx[i] > maxX) maxX = vx[i];
+    if (vy[i] < minY) minY = vy[i];
+    if (vy[i] > maxY) maxY = vy[i];
+  }
+  uint16_t *fb = gfx->fb();
+  const int16_t x0 = (int16_t)fmaxf(0.0f, floorf(minX - 1));
+  const int16_t x1 = (int16_t)fminf((float)(SCR_W - 1), ceilf(maxX + 1));
+  const int16_t y0 = (int16_t)fmaxf(0.0f, floorf(minY - 1));
+  const int16_t y1 = (int16_t)fminf((float)(SCR_H - 1), ceilf(maxY + 1));
+  for (int16_t y = y0; y <= y1; y++) {
+    uint16_t *row = fb + (uint32_t)y * SCR_W;
+    for (int16_t x = x0; x <= x1; x++) {
+      uint8_t hits = 0;
+      for (uint8_t sy = 0; sy < 4; sy++)
+        for (uint8_t sx = 0; sx < 4; sx++) {
+          const float px0 = x + (sx + 0.5f) * 0.25f;
+          const float py0 = y + (sy + 0.5f) * 0.25f;
+          bool in = false;
+          for (uint8_t i = 0, j = 3; i < 4; j = i++) {
+            if (((vy[i] > py0) != (vy[j] > py0)) &&
+                (px0 < (vx[j] - vx[i]) * (py0 - vy[i]) / (vy[j] - vy[i]) + vx[i]))
+              in = !in;
+          }
+          if (in) hits++;
+        }
+      if (!hits) continue;
+      row[x] = blend565(row[x], col, hits >= 16 ? 255 : (uint8_t)(hits * 16));
+    }
+  }
+}
+
+// Full-bleed vector Septena dial: the entire 466x466 round AMOLED glass IS the
+// canonical app icon (outer bezel ring at RING_OUT, six 7-day radial ticks,
+// 12 o'clock Persimmon north chevron, and bold center checkmark).
+static void drawBoot(const char *status, const char *foot, uint16_t accent, uint32_t ms) {
+  const float k = 215.5f / 353.0f;  // maps canonical 353-unit dial rim to RING_OUT (215.5 px)
+  const uint16_t dialRingCol = rgb(0x7E, 0x7E, 0x84);
+  const uint16_t dialTickBase = rgb(0x5E, 0x5E, 0x66);
+  const uint16_t dialTickLit = rgb(0x9E, 0x9E, 0xA6);
+  const uint16_t brand = accent ? accent : rgb(0xFF, 0x77, 0x38);
+  const float breath = 0.88f + 0.12f * (0.5f + 0.5f * sinf(ms / 900.0f));
+  const uint16_t brandLive = blend565(BLACK, brand, (uint8_t)(breath * 255.0f));
+
+  // 1. Crisp hairline outer dial ring kissing the edge of the glass (r = 213.2..217.6).
+  if (px) {
+    uint16_t *fb = gfx->fb();
+    for (uint32_t i = 0; i < pxCount; i++) {
+      const float r = px[i].r16 / 16.0f;
+      if (r < 212.0f || r > 219.0f) continue;
+      const uint8_t a = edgeAlpha(r, 213.3f, 217.7f);
+      if (a) fb[px[i].idx] = blend565(fb[px[i].idx], dialRingCol, a);
+    }
+  }
+
+  // 2. Six radial rounded-cap tick marks (the 7-day Septena dial, n = 1..6)
+  //    with a quiet clockwise shimmer so booting feels alive on OLED.
+  const float phase = fmodf(ms / 2400.0f, 1.0f) * 7.0f;
+  for (uint8_t n = 1; n <= 6; n++) {
+    const float a = 2.0f * (float)M_PI * n / 7.0f;
+    const float sa = sinf(a), ca = cosf(a);
+    const float r0 = 259.0f * k, r1 = 311.0f * k;
+    float d = fabsf(phase - (float)n);
+    if (d > 3.5f) d = 7.0f - d;
+    const float glow = d < 1.2f ? (1.0f - d / 1.2f) : 0.0f;
+    const uint16_t tcol = blend565(dialTickBase, dialTickLit, (uint8_t)(glow * glow * 210.0f));
+    drawCapsule(CX + sa * r0, CY - ca * r0, CX + sa * r1, CY - ca * r1, 12.0f * k, tcol);
+  }
+
+  // 3. 12 o'clock Persimmon north chevron.
+  const float cvx[4] = {CX + 0.0f, CX + 46.0f * k, CX + 0.0f, CX - 46.0f * k};
+  const float cvy[4] = {CY - 336.0f * k, CY - 233.0f * k, CY - 260.0f * k, CY - 233.0f * k};
+  drawQuad4x(cvx, cvy, brandLive);
+
+  // 4. Bold center Persimmon checkmark, lifted slightly so the quiet status line
+  //    sits comfortably in the lower dial cavity between the 5 & 7 o'clock ticks.
+  const float cyOff = (status && status[0]) ? -10.0f : 0.0f;
+  const float x0 = CX + (377.0f - 512.0f) * k, y0 = CY + cyOff + (511.0f - 512.0f) * k;
+  const float x1 = CX + (460.0f - 512.0f) * k, y1 = CY + cyOff + (597.0f - 512.0f) * k;
+  const float x2 = CX + (639.0f - 512.0f) * k, y2 = CY + cyOff + (426.0f - 512.0f) * k;
+  const float checkRad = 32.0f * k;
+  drawCapsule(x0, y0, x1, y1, checkRad, brandLive);
+  drawCapsule(x1, y1, x2, y2, checkRad, brandLive);
+
+  // 5. Whisper-quiet status tucked cleanly inside the lower dial cavity.
+  if (status && status[0]) txtCenter(inter_body, status, CX, CY + 104, MUTED);
+  if (foot && foot[0]) txtCenter(inter_small, foot, CX, CY + 128, HINT, 1);
 }
 
 bool faceMoving(const UiState &ui, uint32_t ms) {
   return faceCelebrating(ui, ms) || faceGhosting(ui, ms) || faceLettingGo(ui, ms) || faceAdding(ui, ms) ||
-         faceCard(ui) || (ui.doPulseAt && ms - ui.doPulseAt < 1150) ||
+         whisperFading(ui, ms) || faceCard(ui) || (ui.doPulseAt && ms - ui.doPulseAt < 1150) ||
          (ui.growAt && ms - ui.growAt < GROW_MS + 100) || (ui.fillAt && ms - ui.fillAt < FILL_MS + 100) ||
          stamping(ui, ms);
 }
 
 static const uint32_t SOFT_MS = 180;
 static void softenMiddle(const Snapshot &s, const UiState &ui, uint32_t ms) {
-  const uint8_t kind = ui.view != VIEW_TODAY   ? 1 + ui.view
-                       : faceCard(ui)          ? 10
-                       : ui.sel >= 0           ? 11
-                       : s.doing.active        ? (ui.doMenu ? 16 : 15)
-                       : faceGhosting(ui, ms)  ? 12
-                       : faceLettingGo(ui, ms) ? 14
-                       : faceAdding(ui, ms)    ? 13 : 0;
+  const uint8_t kind = ui.view != VIEW_TODAY    ? 1 + ui.view
+                       : faceCard(ui)           ? 10
+                       : ui.sel >= 0            ? 11
+                       : s.doing.active         ? (ui.doMenu ? 16 : 15)
+                       : faceGhosting(ui, ms)   ? 12
+                       : faceLettingGo(ui, ms)  ? 14
+                       : faceAdding(ui, ms)     ? 13
+                       : faceWhispering(ui, ms) ? 17 : 0;
   static uint8_t last = 0;
   static uint32_t at = 0;
   if (kind != last) { last = kind; at = ms ? ms : 1; }
-  // Witness moments (done / let go / added) run their own spring & fade curves.
-  if (kind == 12 || kind == 13 || kind == 14) return;
+  // Witness moments and ambient whispers run their own spring & cross-fade curves.
+  if (kind == 12 || kind == 13 || kind == 14 || kind == 17) return;
   if (!at || ms - at >= SOFT_MS) return;
   const uint8_t keep = (uint8_t)(255 * (ms - at) / SOFT_MS);
   uint16_t *fb = gfx->fb();
@@ -1368,20 +1611,20 @@ void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
                    INK);
       return;
     case NET_PAIRING:
-      if (!s.pairCode[0]) { drawBoot("Getting a sign-in code", ""); return; }
+      if (!s.pairCode[0]) { drawBoot("Getting a sign-in code", "", s.accent, ms); return; }
       drawCentered("Sign in", "In Septena, open Settings,", "then Approve a sign-in:", s.pairCode,
                    "The code changes every ten minutes.", INK);
       return;
     case NET_CONNECTING:
-      drawBoot("Joining Wi-Fi", "Hold BOOT 5 s for Wi-Fi setup");
+      drawBoot("Joining Wi-Fi", "Hold BOOT 5 s for setup", s.accent, ms);
       return;
     case NET_NO_TIME:
-      drawBoot("Setting the clock", "");
+      drawBoot("Setting the clock", "", s.accent, ms);
       return;
     default:
       break;
   }
-  if (!s.fetchedMs) { drawBoot(s.state == NET_OFFLINE ? "Offline" : "Loading Today", ""); return; }
+  if (!s.fetchedMs) { drawBoot(s.state == NET_OFFLINE ? "Offline" : "Loading Today", "", s.accent, ms); return; }
   switch (ui.view) {
     case VIEW_WEEK: drawWeek(s, ui, ms); break;
     case VIEW_REVIEW: drawReview(s, ui, ms); break;

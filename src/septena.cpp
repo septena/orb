@@ -811,7 +811,7 @@ static bool fetchSnapshot() {
       wd.count = w["count"] | 0;
       wd.due = w["due"] | false;
       for (JsonVariant t : w["titles"].as<JsonArray>()) {
-        if (wd.titleN >= 3) break;
+        if (wd.titleN >= MAX_WEEK_TITLES) break;
         strlcpy(wd.titles[wd.titleN++], t | "", sizeof(wd.titles[0]));
       }
     }

@@ -37,10 +37,11 @@ The accent comes from your Septena account (`Settings ▸ Display`). Under
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screens/today.png" alt="Today daytime" width="185" /><br /><strong>Daytime Today</strong></td>
-    <td align="center"><img src="docs/screens/evening.png" alt="Evening Done-first" width="185" /><br /><strong>Evening Done-first</strong></td>
-    <td align="center"><img src="docs/screens/cleared.png" alt="Today is clear" width="185" /><br /><strong>Day cleared</strong></td>
-    <td align="center"><img src="docs/screens/doing.png" alt="Active Do" width="185" /><br /><strong>Active Do</strong></td>
+    <td align="center"><img src="docs/screens/today.png" alt="Today daytime" width="165" /><br /><strong>Daytime Today</strong></td>
+    <td align="center"><img src="docs/screens/whisper.png" alt="Ambient whisper" width="165" /><br /><strong>Ambient whisper</strong></td>
+    <td align="center"><img src="docs/screens/evening.png" alt="Evening Done-first" width="165" /><br /><strong>Evening Done-first</strong></td>
+    <td align="center"><img src="docs/screens/cleared.png" alt="Today is clear" width="165" /><br /><strong>Day cleared</strong></td>
+    <td align="center"><img src="docs/screens/doing.png" alt="Active Do" width="165" /><br /><strong>Active Do</strong></td>
   </tr>
 </table>
 
@@ -51,6 +52,13 @@ The accent comes from your Septena account (`Settings ▸ Display`). Under
   2. Deadlines in your accent (`X overdue`, `X due today`, or
      `X overdue, Y due`), else `X waiting` (delegated), else the next upcoming
      deadline (`Next: …`).
+- **Ambient whisper:** Every 10 minutes on an idle daytime Today face (never
+  during active `Do`, Evening Done-first, Quiet hours, or within 60 s of a
+  touch), the center does a silent 700 ms cross-fade (no radial wave, no ring
+  dimming) to surface one actionable open task for 25 s — cycling gently through
+  starred → overdue → due today → worked-on → open Today tasks while skipping
+  `Waiting on`. Its ring tile softly brightens with an outer white arc; tap the
+  center to open it straight into `Task` / `Do`.
 - **Evening Done-first:** From your account's `dailyReviewTime` (default
   `18:00`) until quiet hours, the center flips to what you finished (`9` in your
   accent, `done • 5 left` below).
@@ -105,7 +113,7 @@ tokens (`src/motion.h`):
 | --- | --- | --- |
 | **Today** | Ring of today's tasks, or the active `Do` session | Finish the selected open task (or active `Do`) |
 | **Task** (tap center or ring) | Highlighted slot with area, title, deadline, or `Waiting on <person>` | Finish (or accept if in Review); tap center to start `Do` |
-| **Week ahead** | Seven rounded boxes from tomorrow scaled by load; dot on a deadline | — |
+| **Week ahead** | Seven rounded boxes from tomorrow scaled by load (white dot on a deadline); compact header + up to 6 tasks across the wide center | — |
 | **Review** | Open agent questions (up to 4 options) and hand-offs (`Accept` / `Send back`) | Confirm the chosen row |
 
 ## Boot, setup & connection states
@@ -120,7 +128,7 @@ tokens (`src/motion.h`):
 
 | State | Shown on screen |
 | --- | --- |
-| **Joining Wi-Fi** (`NET_CONNECTING`) | Septena dial icon, `Joining Wi-Fi`, hint to hold `BOOT` 5 s for Wi-Fi setup |
+| **Joining Wi-Fi** (`NET_CONNECTING`) | Full-bleed vector Septena dial filling the glass with a quiet clockwise tick shimmer, `Joining Wi-Fi`, and `Hold BOOT 5 s for setup` |
 | **Wi-Fi setup** (`NET_SETUP`) | Soft-AP hotspot name, 8-digit password, and captive portal instructions (also configures optional self-hosted server URL) |
 | **Setting the clock** (`NET_NO_TIME`) | Septena dial icon, `Setting the clock` while NTP syncs for TLS |
 | **Sign in** (`NET_PAIRING`) | 8-character pairing code (refreshes every 10 min); approve under Septena **Settings ▸ Approve a sign-in** |

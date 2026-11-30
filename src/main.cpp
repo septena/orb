@@ -41,6 +41,11 @@ static int16_t scrubStartSel = -1;
 static uint32_t lastTouchMs = 0;
 static const uint32_t TASK_IDLE_MS = 20000;
 static const uint32_t SETUP_HOLD_MS = 5000;
+static const uint32_t WHISPER_FIRST_MS = 120000;      // first ambient whisper 2 min after boot
+static const uint32_t WHISPER_EVERY_MS = 600000;      // then every 10 min while idle during daytime
+static const uint32_t WHISPER_TOUCH_QUIET_MS = 60000; // stay quiet 60 s after any user touch
+static uint32_t whisperNextAt = 0;
+static char lastWhisperId[16] = "";
 static uint32_t bootSince = 0;
 static bool bootUsed = false;
 
@@ -143,6 +148,11 @@ static void endCard() {
   ui.hold = 0;
 }
 
+static void endWhisper() {
+  ui.whisperAt = 0;
+  ui.whisperId[0] = 0;
+}
+
 static void holdDone(uint32_t ms) {
   if (holdingActiveDo()) {
     strlcpy(localDone[localDoneAt++ % 8], snap.doing.taskId, 16);
@@ -174,6 +184,7 @@ static void holdDone(uint32_t ms) {
 
 static void goToday() {
   endCard();
+  endWhisper();
   ui.view = VIEW_TODAY;
   ui.sel = -1;
   ui.doMenu = false;
@@ -366,6 +377,82 @@ static void showArrivals(uint32_t ms, bool touching, bool night) {
   }
 }
 
+static bool isEveningNow() {
+  const time_t now = time(nullptr);
+  if (now < 1700000000) return false;
+  struct tm t;
+  localtime_r(&now, &t);
+  const int curMin = t.tm_hour * 60 + t.tm_min;
+  const int revMin = snap.dailyReviewH * 60 + snap.dailyReviewM;
+  const int quietMin = snap.quietFromH * 60;
+  return curMin >= revMin && curMin < quietMin;
+}
+
+static uint8_t whisperTier(const OrbTask &t) {
+  if (t.starred) return 0;
+  if (t.dueState == DUE_PAST) return 1;
+  if (t.dueState == DUE_TODAY) return 2;
+  if (t.workedOnToday) return 3;
+  return 4;
+}
+
+// Curated round-robin over actionable open Today tasks: starred -> overdue ->
+// due today -> worked on today -> remaining open Today. Skips Waiting on.
+static bool pickNextWhisperId(char *out, size_t cap) {
+  uint8_t order[MAX_TASKS];
+  uint8_t n = 0;
+  for (uint8_t tier = 0; tier <= 4; tier++) {
+    for (uint8_t i = 0; i < snap.count; i++) {
+      const OrbTask &t = snap.tasks[i];
+      if (t.done || t.review || t.waitingOn[0]) continue;
+      if (whisperTier(t) == tier) order[n++] = i;
+    }
+  }
+  if (!n) return false;
+  uint8_t pick = 0;
+  if (lastWhisperId[0]) {
+    for (uint8_t k = 0; k < n; k++) {
+      if (strcmp(snap.tasks[order[k]].id, lastWhisperId) == 0) {
+        pick = (uint8_t)((k + 1) % n);
+        break;
+      }
+    }
+  }
+  strlcpy(out, snap.tasks[order[pick]].id, cap);
+  return true;
+}
+
+static void updateWhisper(uint32_t ms, bool touching, bool night) {
+  const bool blocked = night || isEveningNow() || snap.doing.active ||
+                       (snap.state != NET_READY && snap.state != NET_OFFLINE) ||
+                       !snap.fetchedMs || ui.view != VIEW_TODAY || ui.sel >= 0 ||
+                       faceCard(ui) || faceGhosting(ui, ms) || faceLettingGo(ui, ms) ||
+                       faceAdding(ui, ms) || faceCelebrating(ui, ms);
+  if (ui.whisperAt) {
+    if (blocked || !faceWhispering(ui, ms) || faceWhisperIndex(snap, ui) < 0) {
+      endWhisper();
+      whisperNextAt = ms + WHISPER_EVERY_MS;
+    }
+    return;
+  }
+  if (blocked || touching) return;
+  if (lastTouchMs && ms - lastTouchMs < WHISPER_TOUCH_QUIET_MS) return;
+  if (!whisperNextAt) {
+    whisperNextAt = ms + WHISPER_FIRST_MS;
+    return;
+  }
+  if ((int32_t)(ms - whisperNextAt) < 0) return;
+  char nextId[16] = "";
+  if (!pickNextWhisperId(nextId, sizeof(nextId))) {
+    whisperNextAt = ms + WHISPER_EVERY_MS;
+    return;
+  }
+  strlcpy(ui.whisperId, nextId, sizeof(ui.whisperId));
+  strlcpy(lastWhisperId, nextId, sizeof(lastWhisperId));
+  ui.whisperAt = ms ? ms : 1;
+  whisperNextAt = ms + WHISPER_SHOW_MS + WHISPER_EVERY_MS;
+}
+
 static void openCard() {
   const int16_t i = cardIndex();
   endCard();
@@ -404,6 +491,7 @@ static bool handleButtons(const InputFrame &in, uint32_t ms) {
     if (!bootUsed && held < 600 && ready && faceCard(ui)) {
       openCard();
     } else if (!bootUsed && held < 600 && ready) {
+      endWhisper();
       ui.view = (View)((ui.view + 1) % VIEW_COUNT);
       ui.pick = -1;
       ui.doMenu = false;
@@ -442,6 +530,7 @@ static void handleInput(const InputFrame &in, uint32_t ms) {
 
   if (in.touchBegan && faceInRing(in.x, in.y) && n) {
     endCard();
+    endWhisper();
     ui.doMenu = false;
     scrubbing = true;
     scrubMoved = false;
@@ -499,7 +588,12 @@ static void handleInput(const InputFrame &in, uint32_t ms) {
       if (ui.sel < 0) {
         if (snap.doing.active) {
           ui.doMenu = true;
+        } else if (faceWhispering(ui, ms) && ms - ui.whisperAt >= CARD_GUARD_MS) {
+          const int16_t wi = faceWhisperIndex(snap, ui);
+          endWhisper();
+          select(wi >= 0 ? wi : firstOpen());
         } else {
+          endWhisper();
           select(firstOpen());
         }
       } else if (!snap.tasks[ui.sel].done && !snap.tasks[ui.sel].review) {
@@ -548,6 +642,7 @@ void loop() {
   const bool night = brightnessFor(time(nullptr)) == BRIGHT_NIGHT;
   checkDoPlannedEnd(ms, night);
   showArrivals(ms, in.touchDown || in.aDown, night);
+  updateWhisper(ms, in.touchDown || in.aDown, night);
 
   if (ui.completedAt && ms - ui.completedAt > 900) {
     ui.completedAt = 0;
@@ -557,8 +652,10 @@ void loop() {
   static uint32_t lastFrame = 0, wakeUntil = 0;
   static bool wasBusy = false;
   if (in.touchBegan || in.aDown || in.bPressed) wakeUntil = ms + 15000;
-  // Fast while a finger is down or something breathes/animates; slow at rest.
-  const bool busy = in.touchDown || in.aDown || ui.hold > 0 || ui.completedAt || faceMoving(ui, ms) ||
+  // Fast while a finger is down, booting, or something breathes/animates; slow at rest.
+  const bool booting = snap.state == NET_CONNECTING || snap.state == NET_NO_TIME ||
+                       (!snap.fetchedMs && snap.state != NET_SETUP && snap.state != NET_PAIRING);
+  const bool busy = in.touchDown || in.aDown || ui.hold > 0 || ui.completedAt || booting || faceMoving(ui, ms) ||
                     (ui.refreshAt && ms - ui.refreshAt < 1600) || snap.reviewN || snap.workingCount;
   // Render immediately when waking from idle so short spring pops never drop their first frames.
   const bool waking = busy && !wasBusy;

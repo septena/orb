@@ -92,12 +92,13 @@ struct LetGoArrival {
 };
 
 // One day of the week ahead (tomorrow and the six days after).
+static const uint8_t MAX_WEEK_TITLES = 6;
 struct WeekDay {
   char date[11];       // YYYY-MM-DD
   uint8_t count;       // tasks scheduled or due that day
   bool due;            // a deadline falls on that day
   uint8_t titleN;
-  char titles[3][72];
+  char titles[MAX_WEEK_TITLES][72];
 };
 
 struct Snapshot {
