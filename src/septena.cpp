@@ -528,6 +528,7 @@ static void fillTodayItem(OrbTask &t, JsonObject o) {
   strlcpy(t.id, o["id"] | "", sizeof(t.id));
   strlcpy(t.title, o["title"] | "", sizeof(t.title));
   strlcpy(t.area, o["area"] | "", sizeof(t.area));
+  strlcpy(t.areaEmoji, o["areaEmoji"] | "", sizeof(t.areaEmoji));
   strlcpy(t.deadline, o["deadline"] | "", sizeof(t.deadline));
   strlcpy(t.waitingOn, o["waitingOn"] | "", sizeof(t.waitingOn));
   t.days = o["daysOnToday"] | 0;

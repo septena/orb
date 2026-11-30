@@ -29,6 +29,7 @@ struct OrbTask {
   char id[16];
   char title[112];
   char area[40];        // display name, empty for Inbox
+  char areaEmoji[20];   // UTF-8 emoji from the task's parent area (or project's area)
   char deadline[11];    // YYYY-MM-DD or empty
   char waitingOn[40];   // person name when delegated (REVIEW_SPEC §6)
   uint16_t days;        // days carried over on Today

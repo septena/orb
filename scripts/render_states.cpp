@@ -182,11 +182,13 @@ static OrbTask makeTask(const char *id, const char *title, const char *area,
                         DueState due = DUE_NONE, const char *deadline = "",
                         bool done = false, bool inbox = false, bool starred = false,
                         bool stuck = false, bool working = false, bool workedOnToday = false,
-                        bool review = false, const char *waitingOn = "") {
+                        bool review = false, const char *waitingOn = "",
+                        const char *areaEmoji = "") {
   OrbTask t = {};
   strlcpy(t.id, id, sizeof(t.id));
   strlcpy(t.title, title, sizeof(t.title));
   strlcpy(t.area, area, sizeof(t.area));
+  strlcpy(t.areaEmoji, areaEmoji, sizeof(t.areaEmoji));
   strlcpy(t.deadline, deadline, sizeof(t.deadline));
   strlcpy(t.waitingOn, waitingOn, sizeof(t.waitingOn));
   t.dueState = due;
@@ -224,19 +226,19 @@ static Snapshot makeBaseSnapshot() {
   // 14 tasks illustrating every segment type in Today order (Inbox first).
   OrbTask list[] = {
       makeTask("t01", "File studio electricity invoice", "", DUE_NONE, "", false, true),
-      makeTask("t02", "Approve snapshot PR", "Septena", DUE_NONE, "", false, false, false, false, false, false, true),
-      makeTask("t03", "Finalize Q4 hardware BOM", "Septena", DUE_PAST, "2026-11-28", false, false, true),
-      makeTask("t04", "Draft release notes for 2.4", "Septena", DUE_TODAY, "2026-11-30", false, false, false, false, false, true),
-      makeTask("t05", "Refactor ring SDF shader", "Septena", DUE_NONE, "", false, false, false, false, true),
-      makeTask("t06", "Review prototype enclosure CAD", "Hardware", DUE_SOON, "2026-12-03", false, false, false, false, false, false, false, "Elena"),
-      makeTask("t07", "Renew studio domain", "Admin", DUE_NONE, "", false, false, false, true),
-      makeTask("t08", "Book December train tickets", "Personal", DUE_SOON, "2026-12-04", false),
-      makeTask("t09", "Send updated press kit", "Launch", DUE_NONE, "", false),
-      makeTask("t10", "Morning inbox triage", "Daily", DUE_NONE, "", true),
-      makeTask("t11", "Ship CD5 companion API", "Septena", DUE_NONE, "", true),
-      makeTask("t12", "Update house language guide", "Docs", DUE_NONE, "", true),
-      makeTask("t13", "Calibrate AMOLED brightness", "Hardware", DUE_NONE, "", true),
-      makeTask("t14", "Sync with design team", "Septena", DUE_NONE, "", true),
+      makeTask("t02", "Approve snapshot PR", "Septena", DUE_NONE, "", false, false, false, false, false, false, true, "", "☑️"),
+      makeTask("t03", "Finalize Q4 hardware BOM", "Septena", DUE_PAST, "2026-11-28", false, false, true, false, false, false, false, "", "☑️"),
+      makeTask("t04", "Draft release notes for 2.4", "Envisioning", DUE_TODAY, "2026-11-30", false, false, false, false, false, true, false, "", "🧬"),
+      makeTask("t05", "Refactor ring SDF shader", "Projects", DUE_NONE, "", false, false, false, false, true, false, false, "", "💡"),
+      makeTask("t06", "Review prototype enclosure CAD", "Starlings", DUE_SOON, "2026-12-03", false, false, false, false, false, false, false, "Elena", "🐦‍⬛"),
+      makeTask("t07", "Renew studio domain", "Admin", DUE_NONE, "", false, false, false, true, false, false, false, "", "🏆"),
+      makeTask("t08", "Book December train tickets", "Travel", DUE_SOON, "2026-12-04", false, false, false, false, false, false, false, "", "💺"),
+      makeTask("t09", "Send updated press kit", "Home", DUE_NONE, "", false, false, false, false, false, false, false, "", "🏡"),
+      makeTask("t10", "Morning inbox triage", "Admin", DUE_NONE, "", true, false, false, false, false, false, false, "", "🏆"),
+      makeTask("t11", "Ship CD5 companion API", "Septena", DUE_NONE, "", true, false, false, false, false, false, false, "", "☑️"),
+      makeTask("t12", "Update house language guide", "Envisioning", DUE_NONE, "", true, false, false, false, false, false, false, "", "🧬"),
+      makeTask("t13", "Calibrate AMOLED brightness", "Projects", DUE_NONE, "", true, false, false, false, false, false, false, "", "💡"),
+      makeTask("t14", "Sync with design team", "Health", DUE_NONE, "", true, false, false, false, false, false, false, "", "🫀"),
   };
   s.count = (uint8_t)(sizeof(list) / sizeof(list[0]));
   for (uint8_t i = 0; i < s.count; i++) s.tasks[i] = list[i];

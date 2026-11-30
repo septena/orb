@@ -14,6 +14,7 @@
 
 #include "board_display.h"
 #include "config.h"
+#include "emoji_atlas.h"
 #include "text.h"
 
 static constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
@@ -29,7 +30,7 @@ static const uint16_t OPEN = rgb(0x4A, 0x49, 0x46);
 static const uint16_t TRACK = rgb(0x2A, 0x2A, 0x28);
 static const uint16_t STUCK = rgb(0xE0, 0xA3, 0x3A);
 // Semantic colors from DESIGN_TOKENS (dark appearance):
-static const uint16_t OVERDUE = rgb(0xFF, 0x45, 0x3A);
+static const uint16_t OVERDUE = rgb(0xFF, 0x7A, 0x73);
 static const uint16_t STARRED = rgb(0xFF, 0xD6, 0x0A);
 
 static const int16_t CX = SCR_W / 2, CY = SCR_H / 2;
@@ -209,6 +210,7 @@ struct SegStyle {
   uint16_t due;         // deadline line color, 0 = none
   float dueLen;         // share of the slot's width
   bool checked;         // canonical checkmark glyph inside done checkbox tile
+  const char *emoji;    // parent area emoji inside open checkbox tile, or nullptr
 };
 
 static SegStyle styleOf(const Snapshot &s, const OrbTask &t) {
@@ -223,6 +225,7 @@ static SegStyle styleOf(const Snapshot &s, const OrbTask &t) {
       0,
       0,
       t.done,
+      (!t.done && !t.review && t.areaEmoji[0]) ? t.areaEmoji : nullptr,
   };
   if (t.starred && !t.done) st.mark = STARRED;
   return st;
@@ -257,6 +260,61 @@ static uint16_t checkInkFor(uint16_t bg565) {
   const uint32_t b = (bg565 & 0x1F) * 255 / 31;
   const uint32_t lum = (r * 77 + g * 150 + b * 29) >> 8;
   return lum > 185 ? rgb(0x14, 0x15, 0x18) : INK;
+}
+
+static uint32_t emojiHash(const char *s) {
+  uint32_t h = 2166136261u;
+  const uint8_t *p = (const uint8_t *)s;
+  while (*p) {
+    // Strip U+FE0F (VS16: 0xEF 0xB8 0x8F) so text/emoji presentation variants match.
+    if (p[0] == 0xEF && p[1] == 0xB8 && p[2] == 0x8F) { p += 3; continue; }
+    h ^= *p++;
+    h *= 16777619u;
+  }
+  return h;
+}
+
+static const uint8_t *findEmoji(const char *s) {
+  if (!s || !s[0]) return nullptr;
+  const uint32_t h = emojiHash(s);
+  int32_t lo = 0, hi = (int32_t)EMOJI_COUNT - 1;
+  while (lo <= hi) {
+    const int32_t mid = (lo + hi) >> 1;
+    const uint32_t v = EMOJI_HASHES[mid];
+    if (v == h) return EMOJI_DATA + (uint32_t)mid * EMOJI_STRIDE;
+    if (v < h) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return nullptr;
+}
+
+static void drawEmoji(float mx, float my, const uint8_t *sprite, uint8_t dimKeep) {
+  if (!sprite || dimKeep < 8) return;
+  uint16_t pal[16];
+  pal[0] = 0;
+  for (uint8_t i = 0; i < 15; i++) {
+    uint16_t c = (uint16_t)sprite[i * 2] | ((uint16_t)sprite[i * 2 + 1] << 8);
+    if (dimKeep < 255) c = blend565(BLACK, c, dimKeep);
+    pal[i + 1] = c;
+  }
+  const uint8_t *pix = sprite + 30;
+  uint16_t *fb = gfx->fb();
+  const int16_t x0 = (int16_t)lroundf(mx - EMOJI_SIZE * 0.5f);
+  const int16_t y0 = (int16_t)lroundf(my - EMOJI_SIZE * 0.5f);
+  for (uint8_t y = 0; y < EMOJI_SIZE; y++) {
+    const int16_t dy = y0 + y;
+    if (dy < 0 || dy >= SCR_H) continue;
+    uint16_t *row = fb + (uint32_t)dy * SCR_W;
+    const uint8_t *src = pix + (uint16_t)y * (EMOJI_SIZE / 2);
+    for (uint8_t xb = 0; xb < EMOJI_SIZE / 2; xb++) {
+      const uint8_t packed = src[xb];
+      const uint8_t c0 = packed & 0x0F;
+      const uint8_t c1 = packed >> 4;
+      const int16_t dx0 = x0 + xb * 2;
+      if (c0 && dx0 >= 0 && dx0 < SCR_W) row[dx0] = pal[c0];
+      if (c1 && dx0 + 1 >= 0 && dx0 + 1 < SCR_W) row[dx0 + 1] = pal[c1];
+    }
+  }
 }
 
 static void drawSlotCheck(float mx, float my, float sc, uint16_t col) {
@@ -380,14 +438,35 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
   const float ringCirc = 2.0f * (float)M_PI * MARK_R;
   for (uint8_t i = 0; i < n; i++) {
     const float t = (a0[i] + a1[i]) / 2 * 2 * (float)M_PI;
-    const float mx = CX + sinf(t) * MARK_R, my = CY - cosf(t) * MARK_R;
+    const float stSin = sinf(t), stCos = cosf(t);
+    const float mx = CX + stSin * MARK_R, my = CY - stCos * MARK_R;
+    const float slotWpx = (a1[i] - a0[i]) * ringCirc;
     if (st[i].checked && !st[i].hollow) {
-      const float slotWpx = (a1[i] - a0[i]) * ringCirc;
       if (slotWpx >= 14.0f) {
         const float sc = fminf(1.05f, (slotWpx - 6.0f) / 20.0f);
         uint16_t ink = checkInkFor(st[i].color);
         if (focus >= 0 && i != focus) ink = blend565(BLACK, ink, dimKeep);
         drawSlotCheck(mx, my, sc, ink);
+      }
+    }
+    const uint8_t *em = (!st[i].checked && st[i].hollow && st[i].emoji && slotWpx >= 22.0f)
+                            ? findEmoji(st[i].emoji)
+                            : nullptr;
+    if (em) {
+      uint8_t edim = (focus >= 0 && i != focus) ? dimKeep : 255;
+      if (st[i].color == FAINT) edim = (uint8_t)((uint16_t)edim * 215 / 255);
+      if (st[i].mark && st[i].star && slotWpx >= 42.0f) {
+        // Show area emoji and star side by side along the tile tangent.
+        const float tx = stCos, ty = stSin;
+        drawEmoji(mx - tx * 10.5f, my - ty * 10.5f, em, edim);
+        uint16_t c = st[i].mark;
+        if (focus >= 0 && i != focus) c = blend565(BLACK, c, metaDimKeep);
+        drawStar(mx + tx * 11.5f, my + ty * 11.5f, 9.0f, BLACK);
+        drawStar(mx + tx * 11.5f, my + ty * 11.5f, 7.2f, c);
+        continue;
+      } else if (!st[i].mark) {
+        drawEmoji(mx, my, em, edim);
+        continue;
       }
     }
     if (!st[i].mark) continue;
@@ -451,9 +530,9 @@ static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, flo
   slotsMoving = false;
 }
 
-// Full-face radial wave using the circular glass geometry: sweeps from center
-// to bezel (34 -> 226 px) on Done, Added, and Review/Question arrivals, or
-// gently inward (226 -> 34 px) on Let go. Fast annular scan (~0.4 ms/frame).
+// Inner-cavity radial wave: sweeps cleanly inside the center glass (34 -> 177 px)
+// on Done, Added, and Review/Question arrivals, or gently inward on Let go,
+// stopping cleanly before the task ring so it never slices across task tiles.
 static const uint32_t RADIAL_WAVE_MS = 780;
 static void drawRadialWave(uint32_t startMs, uint32_t ms, uint16_t col, bool inward = false) {
   if (!startMs || ms < startMs) return;
@@ -461,13 +540,13 @@ static void drawRadialWave(uint32_t startMs, uint32_t ms, uint16_t col, bool inw
   if (el >= RADIAL_WAVE_MS) return;
   const float p = (float)el / (float)RADIAL_WAVE_MS;
   const float ease = 1.0f - (1.0f - p) * (1.0f - p) * (1.0f - p);  // cubic ease-out
-  const float r0 = 34.0f, r1 = BAND_OUT;
+  const float r0 = 34.0f, r1 = RING_IN - 8.0f;
   const float rad = inward ? r1 - ease * (r1 - r0) : r0 + ease * (r1 - r0);
   const float fade = (p < 0.10f ? p / 0.10f : 1.0f) * (1.0f - p) * 0.72f;
   if (fade <= 0.01f) return;
 
   const float trail = 18.0f;   // soft trailing wake behind the leading crest
-  const float rOuter = fminf((float)CX - 1.0f, inward ? rad + trail : rad + 3.0f);
+  const float rOuter = fminf(RING_IN - 6.0f, inward ? rad + trail : rad + 3.0f);
   const float rInner = fmaxf(0.0f, inward ? rad - 3.0f : rad - trail);
   const uint16_t crestCol = blend565(col, INK, (uint8_t)((1.0f - p) * 110));
   uint16_t *fb = gfx->fb();
