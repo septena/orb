@@ -1171,8 +1171,23 @@ static void netTask(void *) {
       continue;
     }
     if (WiFi.status() != WL_CONNECTED && liveUp) liveDown("wi-fi", 1000);
+    static uint8_t wifiFails = 0;
+    static bool wifiWasUp = false;
     if (WiFi.status() != WL_CONNECTED && wifiMulti->run(8000) != WL_CONNECTED) {
       setState(everConnected ? NET_OFFLINE : NET_CONNECTING);
+      if (wifiWasUp) { Serial.println("wifi: lost connection"); wifiWasUp = false; }
+      wifiFails++;
+      Serial.printf("wifi: join failed (status %d, try %u)\n", (int)WiFi.status(), wifiFails);
+      // A stuck STA after a drop can fail forever; reset the radio every 3 misses.
+      if (wifiFails % 3 == 0) {
+        Serial.println("wifi: resetting radio");
+        WiFi.disconnect(true, false);
+        WiFi.mode(WIFI_OFF);
+        vTaskDelay(pdMS_TO_TICKS(500));
+        WiFi.mode(WIFI_STA);
+        WiFi.setHostname("septena-orb");
+        loadNetworks();
+      }
       if (!everConnected && millis() - joinSince > JOIN_GRACE_MS) {
         runSetup("Could not join a saved network");
         joinSince = millis();
@@ -1181,10 +1196,13 @@ static void netTask(void *) {
       vTaskDelay(pdMS_TO_TICKS(2000));
       continue;
     }
-    if (!everConnected) {
-      everConnected = true;
-      Serial.printf("wifi: %s %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+    if (!wifiWasUp) {
+      wifiWasUp = true;
+      wifiFails = 0;
+      Serial.printf("wifi: %s %s rssi %d\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), (int)WiFi.RSSI());
+      if (everConnected) refreshAsked = true;
     }
+    if (!everConnected) everConnected = true;
     if (!timeValid()) {
       setState(NET_NO_TIME);
       vTaskDelay(pdMS_TO_TICKS(500));

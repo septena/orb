@@ -172,6 +172,7 @@ static uint16_t segColor(const Snapshot &s, const OrbTask &t) {
   if (t.review) return INK;
   if (t.dueState == DUE_PAST || t.dueState == DUE_TODAY) return OVERDUE;
   if (t.working) return s.accent;
+  if (t.starred) return STARRED;   // starred: yellow checkbox outline (the area emoji sits inside)
   if (t.stuck || t.waitingOn[0] || t.inbox) return FAINT;
   return CHECKBOX;
 }
@@ -237,7 +238,7 @@ static SegStyle styleOf(const Snapshot &s, const OrbTask &t) {
       t.done,
       (!t.done && !t.review && t.areaEmoji[0]) ? t.areaEmoji : nullptr,
   };
-  if (t.starred && !t.done) st.mark = STARRED;
+  // Starred shows as a yellow checkbox outline (segColor), not a star mark.
   return st;
 }
 
@@ -1831,8 +1832,18 @@ static void drawBoot(const char *status, const char *foot, uint16_t accent, uint
   }
 
   // 2. Six slender radial baton ticks (the 7-day Septena dial, n = 1..6)
-  //    with a quiet clockwise shimmer while connecting.
+  //    with a quiet clockwise shimmer while connecting, plus two small minor
+  //    ticks between each pair of the 7 markers (boot dial only).
   const float phase = fmodf(ms / 2400.0f, 1.0f) * 7.0f;
+  const uint16_t minorCol = rgb(0x3A, 0x3A, 0x40);
+  for (uint8_t n = 0; n < 7; n++) {
+    for (uint8_t k = 1; k <= 2; k++) {
+      const float a = 2.0f * (float)M_PI * (n + k / 3.0f) / 7.0f;
+      const float sa = sinf(a), ca = cosf(a);
+      const float r0 = 184.0f, r1 = 196.0f;
+      drawCapsule(CX + sa * r0, CY - ca * r0, CX + sa * r1, CY - ca * r1, 1.5f, minorCol);
+    }
+  }
   for (uint8_t n = 1; n <= 6; n++) {
     const float a = 2.0f * (float)M_PI * n / 7.0f;
     const float sa = sinf(a), ca = cosf(a);

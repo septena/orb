@@ -232,7 +232,7 @@ static Snapshot makeBaseSnapshot() {
       makeTask("t05", "Refactor ring SDF shader", "Envisioning", DUE_NONE, "", false, false, false, false, true, false, false, "", "🧬"),
       makeTask("t06", "Review prototype enclosure CAD", "Envisioning", DUE_SOON, "2026-12-03", false, false, false, false, false, false, false, "Elena", "🧬"),
       makeTask("t07", "Renew studio domain", "Admin", DUE_NONE, "", false, false, false, true, false, false, false, "", "🏆"),
-      makeTask("t08", "Upload Q4 expense receipts", "Admin", DUE_SOON, "2026-12-04", false, false, false, false, false, false, false, "", "🏆"),
+      makeTask("t08", "Upload Q4 expense receipts", "Admin", DUE_SOON, "2026-12-04", false, false, true, false, false, false, false, "", "🏆"),
       makeTask("t09", "Book December train tickets", "Travel", DUE_NONE, "", false, false, false, false, false, false, false, "", "💺"),
       makeTask("t10", "Morning inbox triage", "Admin", DUE_NONE, "", true, false, false, false, false, false, false, "", "🏆"),
       makeTask("t11", "Ship CD5 companion API", "Septena", DUE_NONE, "", true, false, false, false, false, false, false, "", "☑️"),
