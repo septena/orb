@@ -19,7 +19,7 @@ completed task fills solid in your accent rather than leaving the ring.
 | Ring segment | Means |
 | --- | --- |
 | neutral gray, hollow rounded box | open Today task |
-| your accent, solid rounded box | done today (on any device) |
+| your accent, checked rounded box (`✓`) | done today (on any device) |
 | neutral gray, hollow + inner fill | open task worked on today (stopped `Do` session) |
 | faint gray, hollow | in the Inbox, or delegated (`Waiting on <person>`) |
 | your accent, hollow & breathing | an agent currently holds a live claim (`Working`) |
@@ -54,11 +54,11 @@ The accent comes from your Septena account (`Settings ▸ Display`). Under
      deadline (`Next: …`).
 - **Ambient whisper:** Every 10 minutes on an idle daytime Today face (never
   during active `Do`, Evening Done-first, Quiet hours, or within 60 s of a
-  touch), the center does a silent 700 ms cross-fade (no radial wave, no ring
-  dimming) to surface one actionable open task for 25 s — cycling gently through
-  starred → overdue → due today → worked-on → open Today tasks while skipping
-  `Waiting on`. Its ring tile softly brightens with an outer white arc; tap the
-  center to open it straight into `Task` / `Do`.
+  touch), the center does a silent 700 ms cross-fade (no radial wave) to surface
+  one actionable open task for 25 s — cycling gently through starred → overdue →
+  due today → worked-on → open Today tasks while skipping `Waiting on`. The rest
+  of the ring fades calmly into the background while the highlighted task gleams
+  with an outer white arc; tap the center to open it straight into `Task` / `Do`.
 - **Evening Done-first:** From your account's `dailyReviewTime` (default
   `18:00`) until quiet hours, the center flips to what you finished (`9` in your
   accent, `done • 5 left` below).

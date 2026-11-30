@@ -206,6 +206,7 @@ struct SegStyle {
   uint16_t mark;        // mark color, 0 = none
   uint16_t due;         // deadline line color, 0 = none
   float dueLen;         // share of the slot's width
+  bool checked;         // canonical checkmark glyph inside done checkbox tile
 };
 
 static SegStyle styleOf(const Snapshot &s, const OrbTask &t) {
@@ -219,6 +220,7 @@ static SegStyle styleOf(const Snapshot &s, const OrbTask &t) {
       0,
       0,
       0,
+      t.done,
   };
   if (t.starred && !t.done) st.mark = STARRED;
   if (!t.done) {
@@ -252,12 +254,56 @@ static void drawMark(float mx, float my, bool star, uint16_t c) {
   }
 }
 
+static float distSeg(float px0, float py0, float ax, float ay, float bx, float by);
+
+// Canonical crisp checkmark inside a completed ring checkbox tile (mirrors TaskCheckbox.swift).
+static uint16_t checkInkFor(uint16_t bg565) {
+  const uint32_t r = ((bg565 >> 11) & 0x1F) * 255 / 31;
+  const uint32_t g = ((bg565 >> 5) & 0x3F) * 255 / 63;
+  const uint32_t b = (bg565 & 0x1F) * 255 / 31;
+  const uint32_t lum = (r * 77 + g * 150 + b * 29) >> 8;
+  return lum > 185 ? rgb(0x14, 0x15, 0x18) : INK;
+}
+
+static void drawSlotCheck(float mx, float my, float sc, uint16_t col) {
+  if (sc < 0.35f) return;
+  uint16_t *fb = gfx->fb();
+  const float ax = mx - 6.0f * sc, ay = my + 0.4f * sc;
+  const float bx = mx - 1.5f * sc, by = my + 4.9f * sc;
+  const float cx1 = mx + 6.4f * sc, cy1 = my - 4.9f * sc;
+  const float halfW = 1.65f * sc;
+  const int16_t reach = (int16_t)(9.0f * sc + 3.0f);
+  for (int16_t y = (int16_t)my - reach; y <= (int16_t)my + reach; y++) {
+    if (y < 0 || y >= SCR_H) continue;
+    uint16_t *row = fb + (uint32_t)y * SCR_W;
+    for (int16_t x = (int16_t)mx - reach; x <= (int16_t)mx + reach; x++) {
+      if (x < 0 || x >= SCR_W) continue;
+      const float d1 = distSeg(x + 0.5f, y + 0.5f, ax, ay, bx, by);
+      const float d2 = distSeg(x + 0.5f, y + 0.5f, bx, by, cx1, cy1);
+      const float d = d1 < d2 ? d1 : d2;
+      const float al = fminf(1.0f, fmaxf(0.0f, halfW + 0.55f - d));
+      if (al <= 0.0f) continue;
+      row[x] = blend565(row[x], col, al >= 1.0f ? 255 : (uint8_t)(al * 255.0f));
+    }
+  }
+}
+
 static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress, uint16_t progCol,
                      uint32_t ms, int16_t highlight = -1, uint8_t hlAlpha = 0) {
   if (!px) return;
   buildSegments(n);
   uint16_t *fb = gfx->fb();
-  const bool dim = sel >= 0;
+  const int16_t focus = sel >= 0 ? sel : (highlight >= 0 && hlAlpha > 0 ? highlight : -1);
+  const uint8_t dimKeep = sel >= 0
+                              ? 85
+                              : (highlight >= 0 && hlAlpha > 0)
+                                    ? (uint8_t)(255 - (uint16_t)hlAlpha * (255 - 85) / 255)
+                                    : 255;
+  const uint8_t metaDimKeep = sel >= 0
+                                  ? 100
+                                  : (highlight >= 0 && hlAlpha > 0)
+                                        ? (uint8_t)(255 - (uint16_t)hlAlpha * (255 - 100) / 255)
+                                        : 255;
   uint16_t colors[MAX_TASKS];
   const float breath = 0.6f + 0.4f * (0.5f + 0.5f * sinf(ms / 600.0f));
   const float workBreath = 0.48f + 0.52f * (0.5f + 0.5f * sinf(ms / 1100.0f));
@@ -265,8 +311,8 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
     uint16_t c = st[i].color;
     if (st[i].breathe) c = blend565(BLACK, c, (uint8_t)(breath * 200));
     else if (st[i].working) c = blend565(BLACK, c, (uint8_t)(workBreath * 255));
-    if (dim && i != sel) c = blend565(BLACK, c, 90);
-    else if (highlight >= 0 && i == highlight && hlAlpha > 0)
+    if (focus >= 0 && i != focus) c = blend565(BLACK, c, dimKeep);
+    else if (sel < 0 && highlight >= 0 && i == highlight && hlAlpha > 0)
       c = blend565(c, INK, (uint8_t)((uint16_t)hlAlpha * 145 / 255));
     colors[i] = c;
   }
@@ -319,7 +365,7 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
       const float off = (half - fabsf(turn - (a0[seg] + a1[seg]) / 2)) * 2 * (float)M_PI * r;
       const uint8_t aR = edgeAlpha(r, DUE_IN, DUE_OUT), aA = edgeAlpha(off, 0, 1e6f);
       uint16_t c = st[seg].due;
-      if (dim && seg != sel) c = blend565(BLACK, c, 110);
+      if (focus >= 0 && seg != focus) c = blend565(BLACK, c, metaDimKeep);
       const uint8_t a = aR < aA ? aR : aA;
       if (a) fb[p.idx] = blend565(fb[p.idx], c, a);
     } else if (r >= SEL_IN - 1 && r <= SEL_OUT + 1) {
@@ -339,12 +385,23 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
       fb[p.idx] = blend565(fb[p.idx], c, a);
     }
   }
+  const float ringCirc = 2.0f * (float)M_PI * MARK_R;
   for (uint8_t i = 0; i < n; i++) {
+    const float t = (a0[i] + a1[i]) / 2 * 2 * (float)M_PI;
+    const float mx = CX + sinf(t) * MARK_R, my = CY - cosf(t) * MARK_R;
+    if (st[i].checked && !st[i].hollow) {
+      const float slotWpx = (a1[i] - a0[i]) * ringCirc;
+      if (slotWpx >= 14.0f) {
+        const float sc = fminf(1.05f, (slotWpx - 6.0f) / 20.0f);
+        uint16_t ink = checkInkFor(st[i].color);
+        if (focus >= 0 && i != focus) ink = blend565(BLACK, ink, dimKeep);
+        drawSlotCheck(mx, my, sc, ink);
+      }
+    }
     if (!st[i].mark) continue;
     uint16_t c = st[i].mark;
-    if (dim && i != sel) c = blend565(BLACK, c, 110);
-    const float t = (a0[i] + a1[i]) / 2 * 2 * (float)M_PI;
-    drawMark(CX + sinf(t) * MARK_R, CY - cosf(t) * MARK_R, st[i].star, c);
+    if (focus >= 0 && i != focus) c = blend565(BLACK, c, metaDimKeep);
+    drawMark(mx, my, st[i].star, c);
   }
 }
 
@@ -1290,7 +1347,7 @@ static void drawWeek(const Snapshot &s, const UiState &ui, uint32_t ms) {
   for (uint8_t k = 0; k < 7; k++) {
     const WeekDay &w = s.week[k];
     st[k] = {s.accent, true, w.count ? 0.15f + 0.85f * w.count / most : 0, false, false, false,
-             (uint16_t)(w.due ? INK : 0), 0, 0};
+             (uint16_t)(w.due ? INK : 0), 0, 0, false};
   }
   const int16_t sel = ui.weekSel >= 0 && ui.weekSel < 7 ? ui.weekSel : 0;
   drawRing(st, 7, sel, -1, s.accent, ms);
@@ -1362,7 +1419,7 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
   SegStyle st[MAX_REVIEW];
   for (uint8_t i = 0; i < s.reviewN; i++) {
     const OrbTask &t = s.review[i].t;
-    st[i] = {t.done ? s.accent : INK, false, 0, !t.done, false, false, 0, 0, 0};
+    st[i] = {t.done ? s.accent : INK, false, 0, !t.done, false, false, 0, 0, 0, t.done};
   }
   const int16_t sel = ui.reviewSel >= 0 && ui.reviewSel < s.reviewN ? ui.reviewSel : 0;
   const OrbTask &t = s.review[sel].t;
