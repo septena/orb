@@ -1,8 +1,14 @@
 # Septena Orb (`orb`)
 
-Your [Septena](https://septena.app) Today as a calm desk instrument on the
-[Waveshare ESP32-S3-Touch-AMOLED-1.75](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75)
-round display (466×466) over Wi-Fi.
+Septena Orb puts your [Septena](https://septena.app) Today on your desk. It
+runs on the
+[Waveshare ESP32-S3-Touch-AMOLED-1.75](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75),
+a round 466×466 display you can buy off the shelf, and talks to your account over
+Wi-Fi. Each task is a tile on a ring. You see what is open, what you finished, and
+when an agent waits for you in Review.
+
+The firmware is free and MIT licensed. The orb signs in like any other device on
+your account and costs nothing extra.
 
 <p align="center">
   <img src="docs/screens/today.png" alt="Today face" width="210" />
@@ -50,7 +56,7 @@ A yellow **star** marks a starred task. The accent comes from your Septena accou
 - **Ambient whisper:** Every 10 minutes on an idle daytime Today face (never
   during active `Do`, Evening Done-first, Quiet hours, or within 60 s of a
   touch), the center does a silent 700 ms cross-fade (no radial wave) to surface
-  one actionable open task for 25 s — cycling gently through starred → overdue →
+  one actionable open task for 25 s. It cycles through starred → overdue →
   due today → worked-on → open Today tasks while skipping `Waiting on`. The rest
   of the ring fades calmly into the background while the highlighted task gleams
   with an outer white arc; tap the center to open it straight into `Task` / `Do`.
@@ -108,7 +114,7 @@ tokens (`src/motion.h`):
 | --- | --- | --- |
 | **Today** | Ring of today's tasks, or the active `Do` session | Finish the selected open task (or active `Do`) |
 | **Task** (tap center or ring) | Highlighted slot with area, title, deadline, or `Waiting on <person>` | Finish (or accept if in Review); tap center to start `Do` |
-| **Week ahead** | Seven rounded boxes from tomorrow scaled by load (white dot on a deadline); compact header + up to 6 tasks across the wide center | — |
+| **Week ahead** | Seven rounded boxes from tomorrow scaled by load (white dot on a deadline); compact header + up to 6 tasks across the wide center | none |
 | **Review** | Open agent questions (up to 4 options) and hand-offs (`Accept` / `Send back`) | Confirm the chosen row |
 
 ## Boot, setup & connection states
