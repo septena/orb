@@ -14,9 +14,9 @@
 // The backend allows [\w .()-]{1,40}.
 #define SEPTENA_CLIENT "Septena Orb"
 
-// Persimmon, dark appearance (septena registry/tokens.json): fallback key
+// Colorful, dark appearance (septena registry/tokens.json): fallback key
 // color before the first snapshot delivers account.accent.dark.
-#define BRAND_ACCENT "#FF7738"
+#define BRAND_ACCENT "#0A84FF"
 
 // ---------------- Time fallback ----------------
 // Used only before the first snapshot delivers account.posixTz.

@@ -127,7 +127,7 @@ struct Snapshot {
   uint8_t dailyReviewM = 0;
   uint8_t quietFromH = 23;
   uint8_t quietToH = 7;
-  uint16_t accent = 0xFBA7;   // the key color (dark variant), RGB565; Persimmon until known
+  uint16_t accent = 0x0C3F;   // the key color (dark variant), RGB565; Colorful (#0A84FF) until known
   uint32_t revision = 0;
   uint32_t fetchedMs = 0;     // millis() of the last good fetch, 0 = never
   bool fetching = false;
