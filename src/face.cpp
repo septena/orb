@@ -151,15 +151,17 @@ static inline uint8_t edgeAlpha(float r, float in, float out) {
 }
 
 // Color of one Today segment (server-decided flags only; no local thresholds).
-// Mirrors TaskCheckbox.swift: open boxes stay neutral gray; completed boxes
-// fill with the user's accent.
+// Mirrors TaskCheckbox.swift + registry/tokens.json:
+// - Done: user's accent filled with crisp checkmark
+// - Due today / Overdue: canonical red (#FF453A) outline (no inner orange dash)
+// - Open: neutral gray outline; aging / Inbox / Waiting on fade softly to FAINT
+// - Review: breathing white; active agent working: calm breathing accent
 static uint16_t segColor(const Snapshot &s, const OrbTask &t) {
   if (t.done) return s.accent;
   if (t.review) return INK;
-  if (t.working) return s.accent;       // #25: active agent working breathes in accent
-  if (t.waitingOn[0]) return FAINT;     // #28: delegated to a person recedes slightly
-  if (t.inbox) return FAINT;
-  if (t.stuck) return STUCK;            // server-decided stuck (#21)
+  if (t.dueState == DUE_PAST || t.dueState == DUE_TODAY) return OVERDUE;
+  if (t.working) return s.accent;
+  if (t.stuck || t.waitingOn[0] || t.inbox) return FAINT;
   return CHECKBOX;
 }
 
@@ -223,14 +225,6 @@ static SegStyle styleOf(const Snapshot &s, const OrbTask &t) {
       t.done,
   };
   if (t.starred && !t.done) st.mark = STARRED;
-  if (!t.done) {
-    switch (t.dueState) {
-      case DUE_SOON: st.due = MUTED; st.dueLen = 0.3f; break;
-      case DUE_TODAY: st.due = s.accent; st.dueLen = 0.55f; break;
-      case DUE_PAST: st.due = s.accent; st.dueLen = 1.0f; break;
-      default: break;
-    }
-  }
   return st;
 }
 
@@ -312,8 +306,6 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
     if (st[i].breathe) c = blend565(BLACK, c, (uint8_t)(breath * 200));
     else if (st[i].working) c = blend565(BLACK, c, (uint8_t)(workBreath * 255));
     if (focus >= 0 && i != focus) c = blend565(BLACK, c, dimKeep);
-    else if (sel < 0 && highlight >= 0 && i == highlight && hlAlpha > 0)
-      c = blend565(c, INK, (uint8_t)((uint16_t)hlAlpha * 145 / 255));
     colors[i] = c;
   }
   const uint16_t progAng = (uint16_t)(fminf(progress > 0 ? progress : 0, 0.9999f) * 65536.0f);
@@ -1158,10 +1150,10 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
       char when[16];
       shortDate(wt.deadline, when, sizeof(when));
       snprintf(subLine, sizeof(subLine), "Overdue (%s)", when);
-      subCol = s.accent;
+      subCol = OVERDUE;
     } else if (wt.dueState == DUE_TODAY) {
       strlcpy(subLine, "Due today", sizeof(subLine));
-      subCol = s.accent;
+      subCol = OVERDUE;
     } else if (wt.workedOnToday) {
       strlcpy(subLine, "Worked on today", sizeof(subLine));
       subCol = s.accent;
@@ -1232,13 +1224,13 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
     txtCenter(inter_title, sub, CX, CY + 36, blend565(BLACK, INK, ha));
   }
 
-  // Second notice: overdue & due today accented (not red), grouped right under notice1.
+  // Second notice: overdue & due today in canonical app red (#FF453A).
   char notice2[48] = "";
   uint16_t col2 = MUTED;
-  if (pastDue && due) { snprintf(notice2, sizeof(notice2), "%u overdue, %u due", pastDue, due); col2 = s.accent; }
-  else if (pastDue) { snprintf(notice2, sizeof(notice2), "%u overdue", pastDue); col2 = s.accent; }
-  else if (due) { snprintf(notice2, sizeof(notice2), "%u due today", due); col2 = s.accent; }
-  else if (stuck) { snprintf(notice2, sizeof(notice2), "%u need%s a look", stuck, stuck == 1 ? "s" : ""); col2 = STUCK; }
+  if (pastDue && due) { snprintf(notice2, sizeof(notice2), "%u overdue, %u due", pastDue, due); col2 = OVERDUE; }
+  else if (pastDue) { snprintf(notice2, sizeof(notice2), "%u overdue", pastDue); col2 = OVERDUE; }
+  else if (due) { snprintf(notice2, sizeof(notice2), "%u due today", due); col2 = OVERDUE; }
+  else if (stuck) { snprintf(notice2, sizeof(notice2), "%u need%s a look", stuck, stuck == 1 ? "s" : ""); col2 = MUTED; }
   else if (next[0]) {
     char when[24];
     dayName(next, when, sizeof(when));
@@ -1299,8 +1291,8 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
   else if (t.review) { strlcpy(meta, "Ready for review", sizeof(meta)); mcol = INK; }
   else if (t.working) { strlcpy(meta, "Agent working", sizeof(meta)); mcol = s.accent; }
   else if (t.waitingOn[0]) { snprintf(meta, sizeof(meta), "Waiting on %s", t.waitingOn); mcol = MUTED; }
-  else if (t.dueState == DUE_PAST) { snprintf(meta, sizeof(meta), "Overdue (%s)", when); mcol = s.accent; }
-  else if (t.dueState == DUE_TODAY) { strlcpy(meta, "Due today", sizeof(meta)); mcol = s.accent; }
+  else if (t.dueState == DUE_PAST) { snprintf(meta, sizeof(meta), "Overdue (%s)", when); mcol = OVERDUE; }
+  else if (t.dueState == DUE_TODAY) { strlcpy(meta, "Due today", sizeof(meta)); mcol = OVERDUE; }
   else if (t.workedOnToday) { strlcpy(meta, "Worked on today", sizeof(meta)); mcol = s.accent; }
   else if (t.dueState == DUE_SOON && !t.stuck) {
     char day[24];
@@ -1308,7 +1300,6 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
     snprintf(meta, sizeof(meta), "Due %s", day);
   } else if (t.days >= 1) {
     snprintf(meta, sizeof(meta), "On Today %u day%s", t.days, t.days == 1 ? "" : "s");
-    if (t.stuck) mcol = STUCK;
   } else if (t.deadline[0]) {
     snprintf(meta, sizeof(meta), "Due %s", when);
   }

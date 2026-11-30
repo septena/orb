@@ -19,19 +19,14 @@ completed task fills solid in your accent rather than leaving the ring.
 | Ring segment | Means |
 | --- | --- |
 | neutral gray, hollow rounded box | open Today task |
+| red, hollow rounded box | due today or overdue (matches the app's red deadline alert) |
 | your accent, checked rounded box (`✓`) | done today (on any device) |
 | neutral gray, hollow + inner fill | open task worked on today (stopped `Do` session) |
-| faint gray, hollow | in the Inbox, or delegated (`Waiting on <person>`) |
+| faint gray, hollow | Inbox, delegated (`Waiting on <person>`), or aging (fades quietly like the app) |
 | your accent, hollow & breathing | an agent currently holds a live claim (`Working`) |
-| amber, hollow | server-flagged `stuck` |
 | white, solid & breathing | waits in Review (an agent handed work back or asked) |
 
-A yellow **star** marks a starred task. A thin bar just inside a slot marks its
-deadline: short and gray within 7 days, half-width in your accent when due
-today, and full-width in your accent when overdue.
-
-The accent comes from your Septena account (`Settings ▸ Display`). Under
-**Colorful** (the default), it is Persimmon (`#FF7738`).
+A yellow **star** marks a starred task. The accent comes from your Septena account (`Settings ▸ Display`). Under **Colorful** (the default), it is Persimmon (`#FF7738`).
 
 ### Home face states
 
