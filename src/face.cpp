@@ -35,9 +35,9 @@ static const uint16_t STARRED = rgb(0xFF, 0xD6, 0x0A);
 
 static const int16_t CX = SCR_W / 2, CY = SCR_H / 2;
 // Bands, in px from the center.
-static const float RING_IN = 185, RING_OUT = 215;       // the task / timer ring
+static const float RING_IN = 179, RING_OUT = 215;       // the task / timer ring (36 px band)
 static const float HOLLOW = 2.6f;                       // open-checkbox outline width
-static const float DUE_IN = 176.5f, DUE_OUT = 180;      // deadline line, just inside the ring
+static const float DUE_IN = 170.5f, DUE_OUT = 174;      // deadline line, just inside the ring
 static const float SEL_IN = 221, SEL_OUT = 226;         // selection mark
 static const float MARK_R = (RING_IN + RING_OUT) / 2, MARK_DOT = 4.5f;
 static const float PROG_IN = 150, PROG_OUT = 156;       // hold-to-act progress ring
@@ -663,7 +663,7 @@ static void drawPager(View v) {
 }
 
 static int16_t innerChord(int16_t baseline, int16_t *xLeft) {
-  const float r = RING_IN - 34;
+  const float r = RING_IN - 28;  // keeps the 151 px text chord from before the 36 px band
   const float dy = fabsf(baseline - 8 - CY);
   const float half = dy < r ? sqrtf(r * r - dy * dy) : 0;
   *xLeft = (int16_t)(CX - half);
