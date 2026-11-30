@@ -366,7 +366,7 @@ int main(int argc, char **argv) {
     renderShot(outDir, "evening.png", s, ui, baseMs + 1000);
   }
 
-  // 3. Day cleared + comet flourish mid-orbit
+  // 3. Day cleared + burst mid-flight (ring fading, sparks out)
   if (!featuredOnly) {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 17, 40);
     Snapshot s = makeBaseSnapshot();
@@ -387,7 +387,7 @@ int main(int argc, char **argv) {
     s.dueTodayCount = 0;
     s.pastDueCount = 0;
     UiState ui = {};
-    ui.clearedAt = baseMs + 2000 - 210;  // comet sweeping cleanly past upper-right
+    ui.clearedAt = baseMs + 2000 - 260;  // ring near peak, sparks a third of the way out
     renderShot(outDir, "cleared.png", s, ui, baseMs + 2000);
   }
 

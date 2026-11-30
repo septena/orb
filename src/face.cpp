@@ -788,12 +788,12 @@ static void shortDate(const char *ymd, char *out, size_t cap);
 static const float STAMP_R = 26;
 
 static bool stamping(const UiState &ui, uint32_t ms) {
-  return ui.fillAt && ms - ui.fillAt < MOTION_PULSE_RING_MS + 160;
+  return ui.fillAt && ms - ui.fillAt < STAMP_MS;
 }
 
 static void drawStampPulse(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (!stamping(ui, ms)) return;
-  const float p = fminf(1.0f, (float)(ms - ui.fillAt) / (float)(MOTION_PULSE_RING_MS + 160));
+  const float p = fminf(1.0f, (float)(ms - ui.fillAt) / (float)(STAMP_MS));
   float a0[MAX_TASKS], a1[MAX_TASKS];
   layout(s.count, a0, a1);
   uint16_t *fb = gfx->fb();
@@ -1557,50 +1557,124 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
   txtCenter(inter_small, hint, CX, CY + 128, ui.hold > 0 ? s.accent : HINT, 1);
 }
 
-// Today cleared: the app's `.arc` flourish (CommitMotion.swift), orbiting the
-// ring the way it orbits the day dial on the phone. Every number is the
-// registry's motion.cleared orbit (src/motion.h).
-static const uint32_t ARC_TRAVEL_MS = MOTION_CLEARED_ORBIT_TRAVEL_MS, ARC_FADE_IN_MS = MOTION_CLEARED_FADE_IN_MS,
-                      ARC_FADE_OUT_MS = MOTION_CLEARED_FADE_OUT_MS;
-static const float ARC_R = MARK_R;
+// Today cleared: the app's `.burst` (CommitMotion.swift BurstFlourish). A ring
+// punches out from the center while sparks explode outward, spin, and drift
+// down under a touch of gravity. Every number is the registry's
+// motion.cleared (src/motion.h). The tokens are phone points; BURST_PT maps
+// a point to orb pixels so the burst fills the round face, and BURST_SIZE
+// keeps the sparks as big to the eye as on a phone (the orb's pixels are smaller).
+static const float BURST_PT = 1.3f, BURST_SIZE = 1.5f;
+static const uint32_t BURST_MS =
+    MOTION_CLEARED_TRAVEL_MS > MOTION_CLEARED_CORE_POP_MS ? MOTION_CLEARED_TRAVEL_MS : MOTION_CLEARED_CORE_POP_MS;
 
+// clearedAt can lie in the future: main.cpp waits for the witness card or
+// stamp of the same completion. Pending counts as celebrating, so the frame
+// loop keeps running and nothing else takes the face meanwhile.
 bool faceCelebrating(const UiState &ui, uint32_t ms) {
-  return ui.clearedAt && ms - ui.clearedAt < ARC_TRAVEL_MS + ARC_FADE_OUT_MS;
+  return ui.clearedAt && (int32_t)(ms - ui.clearedAt) < (int32_t)BURST_MS;
 }
 
-static void drawArcFlourish(const Snapshot &s, const UiState &ui, uint32_t ms) {
-  if (!faceCelebrating(ui, ms) || !px) return;
-  const uint32_t el = ms - ui.clearedAt;
-  const float t = easeInOut(fminf(1.0f, (float)el / ARC_TRAVEL_MS));
-  float op = fminf(1.0f, (float)el / ARC_FADE_IN_MS);
-  const uint32_t outFrom = ARC_TRAVEL_MS - MOTION_CLEARED_FADE_OUT_LEAD_MS;
-  if (el > outFrom) op *= fmaxf(0, 1 - (float)(el - outFrom) / ARC_FADE_OUT_MS);
-  if (op <= 0) return;
-  const float tail0 = fmaxf(0, t - MOTION_CLEARED_ORBIT_TAIL);
-  uint16_t *fb = gfx->fb();
-  for (uint32_t k = 0; k < pxCount; k++) {
-    const RingPx &p = px[k];
-    const float r = p.r16 / 16.0f;
-    const float dr = fabsf(r - ARC_R);
-    if (dr > 7) continue;
-    const float a = p.ang / 65536.0f;
-    if (a < tail0 || a > t) continue;
-    const float along = t > tail0 ? (a - tail0) / (t - tail0) : 1;
-    const float glow = fmaxf(0, 1 - dr / 7) * 0.5f;
-    const float crisp = fminf(1, fmaxf(0, 1.75f - dr)) * 0.9f;
-    const float al = fmaxf(glow, crisp) * op * (0.35f + 0.65f * along);
-    fb[p.idx] = blend565(fb[p.idx], s.accent, (uint8_t)(fminf(al, 1) * 255));
+struct Spark {
+  float ex, ey;     // end offset, px (y down)
+  float half;       // half size, px
+  float spin;       // end rotation, radians
+  bool rect;        // rounded square, else dot
+};
+static Spark sparks[MOTION_CLEARED_SPARK_COUNT];
+static uint32_t sparksFor = 0;
+
+// Seeded once per celebration, so every frame draws the same burst.
+static void seedSparks(uint32_t seed) {
+  uint32_t st = seed * 2654435761u + 0x9E3779B9u;
+  auto rnd = [&st]() {
+    st ^= st << 13;
+    st ^= st >> 17;
+    st ^= st << 5;
+    return (float)(st >> 8) / 16777216.0f;
+  };
+  for (uint32_t i = 0; i < MOTION_CLEARED_SPARK_COUNT; i++) {
+    Spark &k = sparks[i];
+    const float ang = rnd() * 2 * (float)M_PI;
+    const float d = MOTION_CLEARED_MIN_DISTANCE +
+                    rnd() * (float)(MOTION_CLEARED_MAX_DISTANCE - MOTION_CLEARED_MIN_DISTANCE);
+    k.ex = cosf(ang) * d * BURST_PT;
+    k.ey = (sinf(ang) * d + MOTION_CLEARED_GRAVITY) * BURST_PT;
+    const float size = MOTION_CLEARED_MIN_SPARK_SIZE +
+                       rnd() * (float)(MOTION_CLEARED_MAX_SPARK_SIZE - MOTION_CLEARED_MIN_SPARK_SIZE);
+    k.half = size * BURST_SIZE / 2;
+    k.spin = (rnd() * 2 - 1) * MOTION_CLEARED_SPIN_DEGREES * (float)M_PI / 180;
+    k.rect = rnd() < 0.5f;
   }
-  const float ang = t * 2 * (float)M_PI;
-  const float hx = CX + sinf(ang) * ARC_R, hy = CY - cosf(ang) * ARC_R;
-  for (int16_t y = (int16_t)(hy - 12); y <= (int16_t)(hy + 12); y++)
-    for (int16_t x = (int16_t)(hx - 12); x <= (int16_t)(hx + 12); x++) {
-      const float d = hypotf(x + 0.5f - hx, y + 0.5f - hy);
-      const float al = fminf(1, fmaxf(0, 9.5f - d)) * op;
-      if (al <= 0) continue;
-      uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
-      dst = blend565(dst, s.accent, (uint8_t)(al * 255));
+  sparksFor = seed;
+}
+
+static void drawBurst(const Snapshot &s, const UiState &ui, uint32_t ms) {
+  if (!faceCelebrating(ui, ms) || (int32_t)(ms - ui.clearedAt) < 0) return;
+  const uint32_t el = ms - ui.clearedAt;
+  if (sparksFor != ui.clearedAt) seedSparks(ui.clearedAt);
+  uint16_t *fb = gfx->fb();
+
+  // The ring: 0.2 -> corePeakScale of coreDiameter, coreOpacity -> 0, ease-out.
+  if (el < MOTION_CLEARED_CORE_POP_MS) {
+    const float p = (float)el / MOTION_CLEARED_CORE_POP_MS;
+    const float out = 1 - (1 - p) * (1 - p);
+    const float scale = 0.2f + (MOTION_CLEARED_CORE_PEAK_SCALE - 0.2f) * out;
+    const float al0 = MOTION_CLEARED_CORE_OPACITY * (1 - out);
+    // strokeBorder: the 4 pt line sits inside the frame, and scales with it.
+    const float outer = MOTION_CLEARED_CORE_DIAMETER / 2.0f * BURST_PT * scale;
+    const float w = 4 * BURST_PT * scale;
+    const float mid = outer - w / 2, hw = w / 2;
+    const int16_t reach = (int16_t)(outer + 2);
+    const float in2 = fmaxf(0, mid - hw - 1.5f), out2 = mid + hw + 1.5f;
+    for (int16_t y = CY - reach; y <= CY + reach; y++) {
+      if (y < 0 || y >= SCR_H) continue;
+      const float dy = y + 0.5f - CY;
+      for (int16_t x = CX - reach; x <= CX + reach; x++) {
+        if (x < 0 || x >= SCR_W) continue;
+        const float dx = x + 0.5f - CX;
+        const float d2 = dx * dx + dy * dy;
+        if (d2 < in2 * in2 || d2 > out2 * out2) continue;
+        const float al = fminf(1, fmaxf(0, hw + 0.5f - fabsf(sqrtf(d2) - mid))) * al0;
+        if (al <= 0) continue;
+        uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
+        dst = blend565(dst, s.accent, (uint8_t)(al * 255));
+      }
     }
+  }
+
+  // The sparks: center -> end, spin, opacity 1 -> 0, all ease-out over travelMs.
+  if (el >= MOTION_CLEARED_TRAVEL_MS) return;
+  const float p = (float)el / MOTION_CLEARED_TRAVEL_MS;
+  const float out = 1 - (1 - p) * (1 - p);
+  const uint8_t a = (uint8_t)((1 - out) * 255);
+  if (!a) return;
+  for (uint32_t i = 0; i < MOTION_CLEARED_SPARK_COUNT; i++) {
+    const Spark &k = sparks[i];
+    const float sx = CX + k.ex * out, sy = CY + k.ey * out;
+    const float h = k.half;
+    const int16_t reach = (int16_t)(h * 1.42f + 2);
+    if (sx + reach < 0 || sx - reach >= SCR_W || sy + reach < 0 || sy - reach >= SCR_H) continue;
+    const float rot = k.spin * out, c = cosf(rot), sn = sinf(rot);
+    const float cr = fminf(h, 1.5f * BURST_SIZE);  // cornerRadius 1.5 pt
+    for (int16_t y = (int16_t)sy - reach; y <= (int16_t)sy + reach; y++) {
+      if (y < 0 || y >= SCR_H) continue;
+      for (int16_t x = (int16_t)sx - reach; x <= (int16_t)sx + reach; x++) {
+        if (x < 0 || x >= SCR_W) continue;
+        const float dx = x + 0.5f - sx, dy = y + 0.5f - sy;
+        float sd;
+        if (k.rect) {
+          const float qx = fabsf(dx * c + dy * sn) - (h - cr), qy = fabsf(-dx * sn + dy * c) - (h - cr);
+          sd = hypotf(fmaxf(qx, 0), fmaxf(qy, 0)) + fminf(fmaxf(qx, qy), 0) - cr;
+        } else {
+          sd = hypotf(dx, dy) - h;
+        }
+        const float cov = fminf(1, fmaxf(0, 0.5f - sd));
+        if (cov <= 0) continue;
+        uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
+        dst = blend565(dst, s.accent, (uint8_t)(cov * a));
+      }
+    }
+  }
 }
 
 static void drawCentered(const char *title, const char *l1, const char *l2, const char *big,
@@ -1822,6 +1896,8 @@ static void softenMiddle(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (kind != last) { last = kind; at = ms ? ms : 1; }
   // Witness moments and ambient whispers run their own spring & cross-fade curves.
   if (kind == 12 || kind == 13 || kind == 14 || kind == 17) return;
+  // The day-cleared burst starts the moment a witness card ends: never dim it.
+  if (faceCelebrating(ui, ms)) return;
   if (!at || ms - at >= SOFT_MS) return;
   const uint8_t keep = (uint8_t)(255 * (ms - at) / SOFT_MS);
   uint16_t *fb = gfx->fb();
@@ -1861,7 +1937,7 @@ void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
     default:
       if (ui.sel >= 0 && ui.sel < s.count) drawTask(s, ui, ms);
       else drawHome(s, ui, ms);
-      drawArcFlourish(s, ui, ms);
+      drawBurst(s, ui, ms);
   }
   softenMiddle(s, ui, ms);
   drawPager(ui.view);

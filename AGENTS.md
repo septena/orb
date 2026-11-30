@@ -59,6 +59,6 @@ Google Trust Services or Let's Encrypt: keep both families in `ROOTS`.
 `src/motion.h` comes from `scripts/build_assets.py motion` (no Pillow). It
 reads the app's motion tokens, `../septena/registry/tokens.json` (or
 `$SEPTENA_REGISTRY`). The completion stamp, the settle time and the
-day-cleared comet are the app's (septena `docs/DesignSpec.md` §9, "One
+day-cleared burst are the app's (septena `docs/DesignSpec.md` §9, "One
 completion motion, every surface"). Never type a motion number in `face.cpp`:
 change the app's tokens and rerun the script.

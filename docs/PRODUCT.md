@@ -55,7 +55,7 @@ second phone and not a notification lamp.
 | Added by you or an agent | The ring opens a new slot and names the task and who added it |
 | Done or let go elsewhere | Done fills its slot; Let go softly dissolves its slot; both are named for 3 s |
 | Evening wrap-up window | Center shifts gently toward what got done today (Done-first) |
-| Today cleared | The comet, then a settled summary of what moved |
+| Today cleared | The burst (3 or more done today), after the last task's own DONE moment, then a settled summary of what moved |
 | Night | Dim and silent |
 
 ## Not for

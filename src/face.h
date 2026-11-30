@@ -21,7 +21,7 @@ struct UiState {
   float hold = 0;              // 0..1 hold progress
   uint32_t completedAt = 0;    // millis() of the last completion, 0 = none
   uint32_t refreshAt = 0;      // millis() of a refresh asked by a button, 0 = none
-  uint32_t clearedAt = 0;      // millis() the last open Today task was done, 0 = none
+  uint32_t clearedAt = 0;      // millis() the day-cleared burst starts (can be ahead), 0 = none
   // A task completed on another device: its slot pulses and the middle names
   // it for a moment, the app's ghost check. ghostAt 0 = none.
   char ghostIds[6][16] = {};
@@ -72,6 +72,8 @@ int8_t faceDoMenuAt(int16_t x, int16_t y);
 // How long a witness moment shows on the orb: 1.5x the app's settle window
 // (4.5 s = MOTION_SETTLE_DELAY_MS * 3 / 2) so a glance across the desk catches it.
 static const uint32_t GHOST_MS = (MOTION_SETTLE_DELAY_MS * 3) / 2;
+// How long the stamp ring plays on a slot that just filled.
+static const uint32_t STAMP_MS = MOTION_PULSE_RING_MS + 160;
 static const uint32_t WHISPER_SHOW_MS = 25000;   // calm 25 s dwell
 static const uint32_t WHISPER_FADE_MS = 700;     // slow dip-to-black cross-fade
 bool faceGhosting(const UiState &ui, uint32_t ms);
@@ -83,5 +85,5 @@ int16_t faceWhisperIndex(const Snapshot &s, const UiState &ui);
 static inline bool faceCard(const UiState &ui) { return ui.cardAt != 0; }
 // True while anything on screen is moving.
 bool faceMoving(const UiState &ui, uint32_t ms);
-// True while the day-cleared flourish plays.
+// True while the day-cleared burst plays or waits to start (clearedAt ahead).
 bool faceCelebrating(const UiState &ui, uint32_t ms);

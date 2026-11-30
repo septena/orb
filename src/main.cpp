@@ -135,6 +135,9 @@ static const uint32_t CARD_MS = 8000;
 static const uint32_t CARD_GUARD_MS = 1000;
 static const uint32_t CARD_DONE_MS = 1200;
 static const uint32_t IDLE_MS = 1500;
+// The hold-complete moment on a task this orb finished. The day-cleared
+// burst waits for it and for the stamp (STAMP_MS, face.h).
+static const uint32_t COMPLETED_MS = 900;
 static const uint32_t EVENT_STALE_MS = 5 * 60 * 1000;
 
 static int16_t cardIndex() {
@@ -280,16 +283,30 @@ static void takeSnapshot() {
     if (!snap.doing.active) addedWaiting = now;
   }
 
-  // Day-cleared flourish: plays once per day when the last open Today task finishes.
+  // Day-cleared burst: plays once per day when the last open Today task
+  // finishes, on a day with at least motion.cleared.minDoneToday done. It
+  // starts after the moment of that same completion: the DONE witness card
+  // (done elsewhere), or the hold-complete and stamp (done here).
   if (snap.fetchedMs) {
-    uint8_t open = 0;
-    for (uint8_t i = 0; i < snap.count; i++) if (!snap.tasks[i].done) open++;
+    uint8_t open = 0, done = 0;
+    for (uint8_t i = 0; i < snap.count; i++) {
+      if (snap.tasks[i].done) done++;
+      else open++;
+    }
+    const uint16_t doneToday = snap.doneKnown && snap.doneTodayCount > done ? snap.doneTodayCount : done;
     if (lastOpen != 0xFF && lastOpen > 0 && open == 0 && snap.count > 0 &&
-        strcmp(celebratedDay, snap.today) != 0) {
+        doneToday >= MOTION_CLEARED_MIN_DONE_TODAY && strcmp(celebratedDay, snap.today) != 0) {
       strlcpy(celebratedDay, snap.today, sizeof(celebratedDay));
       goToday();
-      ui.clearedAt = now;
-      Serial.println("today cleared");
+      uint32_t at = now;
+      auto after = [&at](uint32_t start, uint32_t len) {
+        if (start && (int32_t)(start + len - at) > 0) at = start + len;
+      };
+      if (faceGhosting(ui, now)) after(ui.ghostAt, GHOST_MS);
+      after(ui.completedAt, COMPLETED_MS);
+      after(ui.fillAt, STAMP_MS);
+      ui.clearedAt = at ? at : 1;
+      Serial.printf("today cleared (%u done), burst in %lu ms\n", doneToday, (unsigned long)(at - now));
     }
     lastOpen = open;
   }
@@ -644,7 +661,7 @@ void loop() {
   showArrivals(ms, in.touchDown || in.aDown, night);
   updateWhisper(ms, in.touchDown || in.aDown, night);
 
-  if (ui.completedAt && ms - ui.completedAt > 900) {
+  if (ui.completedAt && ms - ui.completedAt > COMPLETED_MS) {
     ui.completedAt = 0;
     ui.sel = -1;
   }

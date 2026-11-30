@@ -16,12 +16,17 @@ static const float MOTION_RING_FROM_SCALE = 0.9f;
 static const float MOTION_RING_TO_SCALE = 1.9f;
 static const float MOTION_RING_OPACITY = 0.55f;
 
-static const uint32_t MOTION_CLEARED_FADE_IN_MS = 120;
-static const uint32_t MOTION_CLEARED_FADE_OUT_MS = 400;
-static const uint32_t MOTION_CLEARED_FADE_OUT_LEAD_MS = 50;
-static const uint32_t MOTION_CLEARED_ORBIT_TRAVEL_MS = 800;
-static const float MOTION_CLEARED_ORBIT_TAIL = 0.22f;
-static const uint32_t MOTION_CLEARED_SWEEP_TRAVEL_MS = 600;
-static const float MOTION_CLEARED_SWEEP_TAIL = 0.35f;
-static const float MOTION_CLEARED_SWEEP_RADIUS_FRACTION = 0.45f;
+static const uint32_t MOTION_CLEARED_MIN_DONE_TODAY = 3;
+static const uint32_t MOTION_CLEARED_SPARK_COUNT = 40;
+static const uint32_t MOTION_CLEARED_TRAVEL_MS = 1100;
+static const uint32_t MOTION_CLEARED_CORE_POP_MS = 400;
+static const uint32_t MOTION_CLEARED_MIN_DISTANCE = 90;
+static const uint32_t MOTION_CLEARED_MAX_DISTANCE = 220;
+static const uint32_t MOTION_CLEARED_GRAVITY = 40;
+static const uint32_t MOTION_CLEARED_MIN_SPARK_SIZE = 4;
+static const uint32_t MOTION_CLEARED_MAX_SPARK_SIZE = 10;
+static const uint32_t MOTION_CLEARED_SPIN_DEGREES = 260;
+static const uint32_t MOTION_CLEARED_CORE_DIAMETER = 90;
+static const float MOTION_CLEARED_CORE_PEAK_SCALE = 1.9f;
+static const float MOTION_CLEARED_CORE_OPACITY = 0.9f;
 

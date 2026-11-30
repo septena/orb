@@ -63,9 +63,10 @@ A yellow **star** marks a starred task. The accent comes from your Septena accou
 - **Evening Done-first:** From your account's `dailyReviewTime` (default
   `18:00`) until quiet hours, the center flips to what you finished (`9` in your
   accent, `done • 5 left` below).
-- **Day cleared:** Once every Today task is complete, the orb plays Septena's
-  accent comet flourish once around the glass (at most once a day) and settles
-  on `Today is clear` + how many moved (`10 done`, never `0 done`).
+- **Day cleared:** Once every Today task is complete on a day with at least
+  3 done, the orb plays Septena's accent burst (a ring and sparks exploding from
+  the center, at most once a day) after the `DONE` card or stamp of that last
+  task, and settles on `Today is clear` + how many moved (`10 done`, never `0 done`).
 - **Active `Do`:** Synced with Septena's server `Do` session across every
   device. The task ring becomes a continuous timer ring with the active title
   and remaining/elapsed time. When a planned timer finishes, one calm radial
