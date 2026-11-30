@@ -298,11 +298,14 @@ static void renderShot(const std::string &dir, const char *name,
 int main(int argc, char **argv) {
   std::string outDir = "docs/screens";
   bool featuredOnly = false;
+  bool loopsOnly = false;
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--accent") == 0 && i + 1 < argc) {
       simAccent565 = parseHex565(argv[++i]);
     } else if (strcmp(argv[i], "--featured") == 0) {
       featuredOnly = true;
+    } else if (strcmp(argv[i], "--loops") == 0) {
+      loopsOnly = true;
     } else {
       outDir = argv[i];
     }
@@ -314,6 +317,32 @@ int main(int argc, char **argv) {
   faceBegin();
 
   const uint32_t baseMs = 50000;
+
+  if (loopsOnly) {
+    // Extra gesture frames for /orb concept loops: mid-hold arc and Do stop/keep-going menu.
+    {
+      simNowEpoch = makeUtcEpoch(2026, 11, 30, 9, 44);
+      Snapshot s = makeBaseSnapshot();
+      UiState ui = {};
+      ui.sel = 3;  // "Draft release notes for 2.4"
+      ui.hold = 0.68f;
+      renderShot(outDir, "hold-complete.png", s, ui, baseMs + 15000);
+    }
+    {
+      simNowEpoch = makeUtcEpoch(2026, 11, 30, 14, 21);
+      Snapshot s = makeBaseSnapshot();
+      s.doing.active = true;
+      strlcpy(s.doing.sessionId, "do_1", sizeof(s.doing.sessionId));
+      strlcpy(s.doing.taskId, "t04", sizeof(s.doing.taskId));
+      strlcpy(s.doing.title, "Draft release notes for 2.4", sizeof(s.doing.title));
+      s.doing.startedEpoch = simNowEpoch - (8 * 60 + 48);
+      s.doing.plannedMinutes = 25;
+      UiState ui = {};
+      ui.doMenu = true;
+      renderShot(outDir, "do-menu.png", s, ui, baseMs + 16000);
+    }
+    return 0;
+  }
 
   // 1. Daytime Today face (all ring segment states visible)
   {
