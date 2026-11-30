@@ -1116,6 +1116,11 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
       strlcpy(next, t.deadline, sizeof(next));
   }
 
+  const uint16_t serverTotal = (uint16_t)s.openTotal + (uint16_t)s.doneTodayCount;
+  const bool ringCapped = s.doneKnown && serverTotal > s.count && s.count >= MAX_TASKS;
+  const uint16_t openShown = ringCapped ? s.openTotal : open;
+  const uint16_t totalShown = ringCapped ? serverTotal : s.count;
+
   // Ambient Whisper: calm periodic surfacing of one curated open Today task.
   if (whisperIdx >= 0 && whisperKeep > 0.01f && open > 0) {
     const OrbTask &wt = s.tasks[whisperIdx];
@@ -1162,7 +1167,7 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
       txtCenter(inter_body, subLine, CX, CY + 78, blend565(BLACK, subCol, wa));
     }
     char foot[40];
-    snprintf(foot, sizeof(foot), "%u of %u  \xE2\x80\xA2  Tap to open", open, s.count);
+    snprintf(foot, sizeof(foot), "%u of %u  \xE2\x80\xA2  Tap to open", openShown, totalShown);
     txtCenter(inter_small, foot, CX, subLine[0] ? CY + 108 : CY + 96, blend565(BLACK, HINT, wa), 1);
     drawStatusLine(s, ui, ms);
     return;
@@ -1209,16 +1214,16 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (isEvening(s) && (s.doneTodayCount > 0 || s.letGoTodayCount > 0)) {
     if (s.doneTodayCount > 0) {
       snprintf(num, sizeof(num), "%u", s.doneTodayCount);
-      snprintf(sub, sizeof(sub), "done  \xE2\x80\xA2  %u left", open);
+      snprintf(sub, sizeof(sub), "done  \xE2\x80\xA2  %u left", openShown);
     } else {
       snprintf(num, sizeof(num), "%u", s.letGoTodayCount);
-      snprintf(sub, sizeof(sub), "let go  \xE2\x80\xA2  %u left", open);
+      snprintf(sub, sizeof(sub), "let go  \xE2\x80\xA2  %u left", openShown);
     }
     txtCenter(inter_big, num, CX, CY - 2, blend565(BLACK, s.accent, ha));
     txtCenter(inter_body, sub, CX, CY + 32, blend565(BLACK, INK, ha));
   } else {
-    snprintf(num, sizeof(num), "%u", open);
-    if (s.doneKnown) snprintf(sub, sizeof(sub), "of %u", s.count);
+    snprintf(num, sizeof(num), "%u", openShown);
+    if (s.doneKnown) snprintf(sub, sizeof(sub), "of %u", totalShown);
     else strlcpy(sub, "left", sizeof(sub));
     txtCenter(inter_big, num, CX, CY - 2, blend565(BLACK, INK, ha));
     txtCenter(inter_title, sub, CX, CY + 36, blend565(BLACK, INK, ha));

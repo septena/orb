@@ -740,9 +740,12 @@ static bool fetchSnapshot() {
   xSemaphoreTake(lock, portMAX_DELAY);
 
   // Done = server's done-today list plus completions from this orb still in flight.
+  // Open tasks take priority within the 36-tile ring cap so completed tasks never
+  // crowd out open tasks on busy days.
+  const uint8_t doneCap = openN < MAX_TASKS ? (uint8_t)(MAX_TASKS - openN) : 0;
   uint8_t doneN = 0;
-  for (uint8_t i = 0; i < serverDoneN && doneN < MAX_TASKS; i++) done[doneN++] = serverDone[i];
-  for (uint8_t i = 0; i < doneCount && doneN < MAX_TASKS; i++) {
+  for (uint8_t i = 0; i < serverDoneN && doneN < doneCap; i++) done[doneN++] = serverDone[i];
+  for (uint8_t i = 0; i < doneCount && doneN < doneCap; i++) {
     bool known = false;
     for (uint8_t k = 0; k < serverDoneN; k++) if (strcmp(serverDone[k].id, doneList[i].id) == 0) known = true;
     if (!known) { done[doneN] = doneList[i]; done[doneN].done = true; doneN++; }

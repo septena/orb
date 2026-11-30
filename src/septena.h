@@ -23,7 +23,7 @@ enum DueState : uint8_t {
   DUE_PAST,
 };
 
-static const uint8_t MAX_TASKS = 64;
+static const uint8_t MAX_TASKS = 36;
 
 struct OrbTask {
   char id[16];
