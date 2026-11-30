@@ -83,30 +83,40 @@ void faceBegin() {
 // ---------------- Layout ----------------
 
 static float slotW[MAX_TASKS];
+static bool slotBreak[MAX_TASKS];
+static uint32_t breakSig = 0;
 static bool slotsMoving = false;
 
 static void layout(uint8_t n, float *a0, float *a1) {
   if (!n) return;
-  const float gap = n > 32 ? 0.003f : n > 20 ? 0.0045f : 0.008f;
+  const float gap = n > 32 ? 0.003f : n > 20 ? 0.0045f : 0.007f;
+  const float extraGap = n > 26 ? 0.0055f : 0.010f;
+  uint8_t breaks = 0;
+  for (uint8_t i = 0; i < n; i++) if (slotBreak[i]) breaks++;
+  const float extraTotal = fminf(0.14f, breaks * extraGap);
+  const float eachExtra = breaks ? extraTotal / breaks : 0.0f;
+  const float usable = 1.0f - extraTotal;
   float total = n;
   if (slotsMoving) {
     total = 0;
     for (uint8_t i = 0; i < n; i++) total += slotW[i];
     if (total <= 0) total = 1;
   }
-  float at = 0;
+  float at = (slotBreak[0] ? eachExtra * 0.5f : 0.0f);
   for (uint8_t i = 0; i < n; i++) {
+    if (i > 0 && slotBreak[i]) at += eachExtra;
     const float w = slotsMoving ? slotW[i] : 1;
-    const float turn = w / total, g = gap * w;
-    a0[i] = at + g / 2;
-    a1[i] = at + turn - g / 2;
+    const float turn = (w / total) * usable, g = gap * w;
+    a0[i] = at + g * 0.5f;
+    a1[i] = at + turn - g * 0.5f;
     at += turn;
   }
 }
 
 static void buildSegments(uint8_t n) {
-  if (segSeq == n && !slotsMoving) return;
-  segSeq = slotsMoving ? 0xFFFFFFFF : n;
+  const uint32_t key = ((uint32_t)n) | (breakSig << 8);
+  if (segSeq == key && !slotsMoving) return;
+  segSeq = slotsMoving ? 0xFFFFFFFF : key;
   memset(segAt, -1, sizeof(segAt));
   float a0[MAX_TASKS], a1[MAX_TASKS];
   layout(n, a0, a1);
@@ -453,8 +463,8 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
                             ? findEmoji(st[i].emoji)
                             : nullptr;
     if (em) {
-      uint8_t edim = (focus >= 0 && i != focus) ? dimKeep : 255;
-      if (st[i].color == FAINT) edim = (uint8_t)((uint16_t)edim * 215 / 255);
+      uint8_t edim = (focus >= 0) ? (i == focus ? 255 : (uint8_t)((uint16_t)dimKeep * 200 / 255)) : 205;
+      if (st[i].color == FAINT && !(focus >= 0 && i == focus)) edim = (uint8_t)((uint16_t)edim * 205 / 255);
       if (st[i].mark && st[i].star && slotWpx >= 42.0f) {
         // Show area emoji and star side by side along the tile tangent.
         const float tx = stCos, ty = stSin;
@@ -516,6 +526,12 @@ static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, flo
   const bool filling = ui.fillAt && ms - ui.fillAt < FILL_MS;
   const float g = growing ? easeInOut((float)(ms - ui.growAt) / GROW_MS) : 1;
   const float f = filling ? easeInOut((float)(ms - ui.fillAt) / FILL_MS) : 1;
+  auto clusterKey = [](const OrbTask &t) -> const char * {
+    if (t.done) return "\x01";
+    if (t.inbox || !t.area[0]) return "\x02";
+    return t.area;
+  };
+  uint32_t sig = 0;
   for (uint8_t i = 0; i < s.count; i++) {
     const OrbTask &t = s.tasks[i];
     st[i] = styleOf(s, t);
@@ -524,7 +540,11 @@ static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, flo
       st[i].fill = f;
     }
     slotW[i] = growing && among(ui.growIds, ui.growN, t.id) ? g : 1;
+    const uint8_t prev = (uint8_t)((i + s.count - 1) % s.count);
+    slotBreak[i] = s.count > 1 && strcmp(clusterKey(t), clusterKey(s.tasks[prev])) != 0;
+    if (slotBreak[i]) sig ^= (1u << (i % 24));
   }
+  breakSig = sig;
   slotsMoving = growing;
   drawRing(st, s.count, sel, progress, s.accent, ms, highlight, hlAlpha);
   slotsMoving = false;
@@ -1425,6 +1445,8 @@ static void drawWeek(const Snapshot &s, const UiState &ui, uint32_t ms) {
              (uint16_t)(w.due ? INK : 0), 0, 0, false};
   }
   const int16_t sel = ui.weekSel >= 0 && ui.weekSel < 7 ? ui.weekSel : 0;
+  memset(slotBreak, 0, sizeof(slotBreak));
+  breakSig = 0;
   drawRing(st, 7, sel, -1, s.accent, ms);
   const WeekDay &w = s.week[sel];
   char name[24];
@@ -1498,6 +1520,8 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
   }
   const int16_t sel = ui.reviewSel >= 0 && ui.reviewSel < s.reviewN ? ui.reviewSel : 0;
   const OrbTask &t = s.review[sel].t;
+  memset(slotBreak, 0, sizeof(slotBreak));
+  breakSig = 0;
   drawRing(st, s.reviewN, sel, t.done ? -1 : ui.hold, s.accent, ms);
   const ReviewItem &r = s.review[sel];
   if (t.done) {

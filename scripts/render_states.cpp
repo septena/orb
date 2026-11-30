@@ -223,17 +223,17 @@ static Snapshot makeBaseSnapshot() {
   s.quietFromH = 23;
   s.quietToH = 7;
 
-  // 14 tasks illustrating every segment type in Today order (Inbox first).
+  // 14 tasks illustrating Today's exact Area-grouped order (Inbox, then Area clusters, then Done).
   OrbTask list[] = {
       makeTask("t01", "File studio electricity invoice", "", DUE_NONE, "", false, true),
       makeTask("t02", "Approve snapshot PR", "Septena", DUE_NONE, "", false, false, false, false, false, false, true, "", "☑️"),
       makeTask("t03", "Finalize Q4 hardware BOM", "Septena", DUE_PAST, "2026-11-28", false, false, true, false, false, false, false, "", "☑️"),
-      makeTask("t04", "Draft release notes for 2.4", "Envisioning", DUE_TODAY, "2026-11-30", false, false, false, false, false, true, false, "", "🧬"),
-      makeTask("t05", "Refactor ring SDF shader", "Projects", DUE_NONE, "", false, false, false, false, true, false, false, "", "💡"),
-      makeTask("t06", "Review prototype enclosure CAD", "Starlings", DUE_SOON, "2026-12-03", false, false, false, false, false, false, false, "Elena", "🐦‍⬛"),
+      makeTask("t04", "Draft release notes for 2.4", "Septena", DUE_TODAY, "2026-11-30", false, false, false, false, false, true, false, "", "☑️"),
+      makeTask("t05", "Refactor ring SDF shader", "Envisioning", DUE_NONE, "", false, false, false, false, true, false, false, "", "🧬"),
+      makeTask("t06", "Review prototype enclosure CAD", "Envisioning", DUE_SOON, "2026-12-03", false, false, false, false, false, false, false, "Elena", "🧬"),
       makeTask("t07", "Renew studio domain", "Admin", DUE_NONE, "", false, false, false, true, false, false, false, "", "🏆"),
-      makeTask("t08", "Book December train tickets", "Travel", DUE_SOON, "2026-12-04", false, false, false, false, false, false, false, "", "💺"),
-      makeTask("t09", "Send updated press kit", "Home", DUE_NONE, "", false, false, false, false, false, false, false, "", "🏡"),
+      makeTask("t08", "Upload Q4 expense receipts", "Admin", DUE_SOON, "2026-12-04", false, false, false, false, false, false, false, "", "🏆"),
+      makeTask("t09", "Book December train tickets", "Travel", DUE_NONE, "", false, false, false, false, false, false, false, "", "💺"),
       makeTask("t10", "Morning inbox triage", "Admin", DUE_NONE, "", true, false, false, false, false, false, false, "", "🏆"),
       makeTask("t11", "Ship CD5 companion API", "Septena", DUE_NONE, "", true, false, false, false, false, false, false, "", "☑️"),
       makeTask("t12", "Update house language guide", "Envisioning", DUE_NONE, "", true, false, false, false, false, false, false, "", "🧬"),
