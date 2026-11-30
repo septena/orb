@@ -131,7 +131,7 @@ tokens (`src/motion.h`):
 | **Joining Wi-Fi** (`NET_CONNECTING`) | Full-bleed vector Septena dial filling the glass with a quiet clockwise tick shimmer, `Joining Wi-Fi`, and `Hold BOOT 5 s for setup` |
 | **Wi-Fi setup** (`NET_SETUP`) | Soft-AP hotspot name, 8-digit password, and captive portal instructions (also configures optional self-hosted server URL) |
 | **Setting the clock** (`NET_NO_TIME`) | Septena dial icon, `Setting the clock` while NTP syncs for TLS |
-| **Sign in** (`NET_PAIRING`) | 8-character pairing code (refreshes every 10 min); approve under Septena **Settings ▸ Approve a sign-in** |
+| **Sign in** (`NET_PAIRING`) | Server-rendered QR code (scannable in Septena **Settings ▸ Account ▸ Approve a sign-in ▸ Scan Code**) + 8-character fallback code (refreshes every 10 min) |
 | **Loading Today / Offline / Refreshing** | Quiet footer status line at the bottom of the face without hiding your last known ring |
 
 ## Controls

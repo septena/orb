@@ -137,6 +137,8 @@ struct Snapshot {
   char setupNote[64] = "";
   // NET_PAIRING
   char pairCode[16] = "";
+  uint8_t pairQrSize = 0;       // module grid width from /v1/auth/device/start (e.g. 29)
+  uint8_t pairQrBits[216] = {}; // bit-packed dark modules (supports up to 41x41)
   // The last thing that went wrong, for a short line on the face.
   char error[64] = "";
   uint32_t errorMs = 0;

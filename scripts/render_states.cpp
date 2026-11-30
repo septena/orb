@@ -438,12 +438,47 @@ int main(int argc, char **argv) {
     renderShot(outDir, "week.png", s, ui, baseMs + 10000);
   }
 
-  // 12. Sign-in pairing screen
+  // 12. Sign-in pairing screen (server-rendered 29x29 QR matrix + fallback code)
   {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 50);
     Snapshot s = {};
     s.state = NET_PAIRING;
-    strlcpy(s.pairCode, "K7M4-Q9PX", sizeof(s.pairCode));
+    strlcpy(s.pairCode, "K7M4Q9PX", sizeof(s.pairCode));
+    s.pairQrSize = 29;
+    auto setBit = [&](int r, int c, bool dark) {
+      const size_t idx = (size_t)r * 29 + (size_t)c;
+      if (dark) s.pairQrBits[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+      else s.pairQrBits[idx >> 3] &= (uint8_t)~(1u << (idx & 7));
+    };
+    // Deterministic data fill + authentic QR Version 3 (29x29) finder, timing, and alignment patterns.
+    uint32_t seed = 0x5E97E4A1u;
+    for (int r = 0; r < 29; r++) {
+      for (int c = 0; c < 29; c++) {
+        seed = seed * 1664525u + 1013904223u;
+        setBit(r, c, ((seed >> 24) & 1u) != 0);
+      }
+    }
+    for (int i = 0; i < 29; i++) {
+      setBit(6, i, (i & 1) == 0);
+      setBit(i, 6, (i & 1) == 0);
+    }
+    auto finder = [&](int r0, int c0) {
+      for (int dr = -1; dr <= 7; dr++)
+        for (int dc = -1; dc <= 7; dc++) {
+          int r = r0 + dr, c = c0 + dc;
+          if (r < 0 || r >= 29 || c < 0 || c >= 29) continue;
+          bool dark = (dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6) &&
+                      (dr == 0 || dr == 6 || dc == 0 || dc == 6 ||
+                       (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4));
+          setBit(r, c, dark);
+        }
+    };
+    finder(0, 0);
+    finder(0, 22);
+    finder(22, 0);
+    for (int dr = -2; dr <= 2; dr++)
+      for (int dc = -2; dc <= 2; dc++)
+        setBit(22 + dr, 22 + dc, abs(dr) == 2 || abs(dc) == 2 || (dr == 0 && dc == 0));
     UiState ui = {};
     renderShot(outDir, "pairing.png", s, ui, baseMs + 11000);
   }

@@ -1515,6 +1515,70 @@ static void drawCentered(const char *title, const char *l1, const char *l2, cons
   if (foot && foot[0]) txtWrapped(inter_small, foot, CX - 140, y + 26, 280, 18, HINT, 3, true);
 }
 
+// Sign-in screen with the server-rendered QR matrix (POST /v1/auth/device/start
+// -> qr.{size,modules}) on a crisp dark-on-white rounded card + fallback code.
+static void drawPairing(const Snapshot &s) {
+  if (s.pairQrSize < 21 || s.pairQrSize > 41) {
+    drawCentered("Sign in", "In Septena, open Settings,", "then Approve a sign-in:", s.pairCode,
+                 "The code changes every ten minutes.", INK);
+    return;
+  }
+  const uint8_t qsz = s.pairQrSize;
+  const uint8_t quiet = 4;
+  const int16_t totalMod = qsz + quiet * 2;
+  const int16_t cell = 224 / totalMod;  // 6 px for 29x29 QR -> 222x222 card
+  const int16_t side = totalMod * cell;
+  const int16_t x0 = CX - side / 2;
+  const int16_t y0 = CY - 12 - side / 2;
+
+  // 1. Crisp white rounded card (always dark-on-white so every camera reads it).
+  uint16_t *fb = gfx->fb();
+  const float cardCx = (float)x0 + side * 0.5f;
+  const float cardCy = (float)y0 + side * 0.5f;
+  const float hs = side * 0.5f;
+  const float cr = 16.0f;
+  for (int16_t y = y0 - 1; y <= y0 + side + 1; y++) {
+    if (y < 0 || y >= SCR_H) continue;
+    uint16_t *row = fb + (uint32_t)y * SCR_W;
+    const float qy = fabsf((y + 0.5f) - cardCy) - (hs - cr);
+    for (int16_t x = x0 - 1; x <= x0 + side + 1; x++) {
+      if (x < 0 || x >= SCR_W) continue;
+      const float qx = fabsf((x + 0.5f) - cardCx) - (hs - cr);
+      const float d = (qx > 0.0f && qy > 0.0f) ? (sqrtf(qx * qx + qy * qy) - cr)
+                                                : ((qx > qy ? qx : qy) - cr);
+      const float al = fminf(1.0f, fmaxf(0.0f, 0.5f - d));
+      if (al <= 0.0f) continue;
+      row[x] = blend565(row[x], 0xFFFF, al >= 1.0f ? 255 : (uint8_t)(al * 255.0f));
+    }
+  }
+
+  // 2. Sharp black QR modules inside the 4-module quiet zone.
+  const int16_t qx0 = x0 + quiet * cell;
+  const int16_t qy0 = y0 + quiet * cell;
+  for (uint8_t r = 0; r < qsz; r++) {
+    for (uint8_t c = 0; c < qsz; c++) {
+      const size_t idx = (size_t)r * qsz + c;
+      if (!(s.pairQrBits[idx >> 3] & (1u << (idx & 7)))) continue;
+      const int16_t px0 = qx0 + c * cell;
+      const int16_t py0 = qy0 + r * cell;
+      for (int16_t dy = 0; dy < cell; dy++) {
+        uint16_t *row = fb + (uint32_t)(py0 + dy) * SCR_W;
+        for (int16_t dx = 0; dx < cell; dx++) row[px0 + dx] = BLACK;
+      }
+    }
+  }
+
+  txtCenter(inter_title, "Sign in", CX, CY - 146, INK);
+  char formatted[20];
+  if (strlen(s.pairCode) == 8 && !strchr(s.pairCode, '-')) {
+    snprintf(formatted, sizeof(formatted), "%.4s-%.4s", s.pairCode, s.pairCode + 4);
+  } else {
+    strlcpy(formatted, s.pairCode, sizeof(formatted));
+  }
+  txtCenter(inter_title, formatted, CX, CY + 132, INK, 2);
+  txtCenter(inter_small, "Scan in Septena  \xE2\x80\xA2  Settings", CX, CY + 160, HINT, 1);
+}
+
 // Helper: paint an anti-aliased rounded-cap segment onto the framebuffer.
 static void drawCapsule(float ax, float ay, float bx, float by, float rad, uint16_t col) {
   uint16_t *fb = gfx->fb();
@@ -1673,8 +1737,7 @@ void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
       return;
     case NET_PAIRING:
       if (!s.pairCode[0]) { drawBoot("Getting a sign-in code", "", s.accent, ms); return; }
-      drawCentered("Sign in", "In Septena, open Settings,", "then Approve a sign-in:", s.pairCode,
-                   "The code changes every ten minutes.", INK);
+      drawPairing(s);
       return;
     case NET_CONNECTING:
       drawBoot("Joining Wi-Fi", "Hold BOOT 5 s for setup", s.accent, ms);

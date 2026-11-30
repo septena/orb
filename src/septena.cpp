@@ -434,6 +434,8 @@ static void clearPairing() {
   pollSecret = "";
   xSemaphoreTake(lock, portMAX_DELAY);
   board.pairCode[0] = 0;
+  board.pairQrSize = 0;
+  memset(board.pairQrBits, 0, sizeof(board.pairQrBits));
   lockedBump();
   xSemaphoreGive(lock);
 }
@@ -457,9 +459,20 @@ static void pairStep() {
     pairUntil = ms + (uint32_t)(d["expiresIn"] | 600) * 1000UL;
     pollEvery = (uint32_t)(d["interval"] | 3) * 1000UL;
     nextPoll = ms + pollEvery;
-    Serial.printf("pair: code %s\n", pairCode);
+    const uint8_t qsz = d["qr"]["size"] | 0;
+    const char *qmod = d["qr"]["modules"] | "";
+    Serial.printf("pair: code %s (qr %ux%u)\n", pairCode, qsz, qsz);
     xSemaphoreTake(lock, portMAX_DELAY);
     strlcpy(board.pairCode, pairCode, sizeof(board.pairCode));
+    board.pairQrSize = 0;
+    memset(board.pairQrBits, 0, sizeof(board.pairQrBits));
+    if (qsz >= 21 && qsz <= 41 && strlen(qmod) >= (size_t)qsz * qsz) {
+      board.pairQrSize = qsz;
+      const size_t total = (size_t)qsz * qsz;
+      for (size_t idx = 0; idx < total; idx++) {
+        if (qmod[idx] == '1') board.pairQrBits[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+      }
+    }
     board.state = NET_PAIRING;
     lockedBump();
     xSemaphoreGive(lock);
