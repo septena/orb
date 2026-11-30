@@ -186,7 +186,8 @@ Wi-Fi credentials can be compiled in via `src/secrets.h` (copy
 `src/secrets.example.h`), or configured on-device by holding `BOOT` for 5 s.
 
 Regenerate the round-cutout README screenshots directly from the real firmware
-renderer (`src/face.cpp` + `src/text.cpp`):
+renderer (`src/face.cpp` + `src/text.cpp`), or browse all 15 states interactively
+in [docs/screens/index.html](docs/screens/index.html):
 
 ```sh
 clang++ -std=c++17 -O2 -DBOARD_ROUND_175 -Iscripts/sim -Isrc \
