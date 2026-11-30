@@ -200,12 +200,21 @@ static OrbTask makeTask(const char *id, const char *title, const char *area,
   return t;
 }
 
+static uint16_t simAccent565 = 0xFBA7;  // Persimmon (#FF7738) in RGB565
+
+static uint16_t parseHex565(const char *hex) {
+  if (!hex || hex[0] != '#' || strlen(hex) != 7) return 0xFBA7;
+  const uint32_t v = (uint32_t)strtoul(hex + 1, nullptr, 16);
+  const uint8_t r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
+  return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
 static Snapshot makeBaseSnapshot() {
   Snapshot s = {};
   s.state = NET_READY;
   s.doneKnown = true;
   s.fetchedMs = 1000;
-  s.accent = 0xFBA7;  // Persimmon (#FF7738) in RGB565
+  s.accent = simAccent565;
   strlcpy(s.today, "2026-11-30", sizeof(s.today));
   s.dailyReviewH = 18;
   s.dailyReviewM = 0;
@@ -287,7 +296,17 @@ static void renderShot(const std::string &dir, const char *name,
 }
 
 int main(int argc, char **argv) {
-  const std::string outDir = argc > 1 ? argv[1] : "docs/screens";
+  std::string outDir = "docs/screens";
+  bool featuredOnly = false;
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--accent") == 0 && i + 1 < argc) {
+      simAccent565 = parseHex565(argv[++i]);
+    } else if (strcmp(argv[i], "--featured") == 0) {
+      featuredOnly = true;
+    } else {
+      outDir = argv[i];
+    }
+  }
   mkdir(outDir.c_str(), 0755);
 
   setenv("TZ", "UTC0", 1);
@@ -305,7 +324,7 @@ int main(int argc, char **argv) {
   }
 
   // 2. Evening Done-first face (after 18:00 dailyReviewTime)
-  {
+  if (!featuredOnly) {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 19, 15);
     Snapshot s = makeBaseSnapshot();
     // Flip 4 more tasks done for a realistic evening balance (9 done, 5 left)
@@ -317,7 +336,7 @@ int main(int argc, char **argv) {
   }
 
   // 3. Day cleared + comet flourish mid-orbit
-  {
+  if (!featuredOnly) {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 17, 40);
     Snapshot s = makeBaseSnapshot();
     s.count = 10;
@@ -356,7 +375,7 @@ int main(int argc, char **argv) {
   }
 
   // 5. Selected task view
-  {
+  if (!featuredOnly) {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 9, 42);
     Snapshot s = makeBaseSnapshot();
     UiState ui = {};
@@ -381,7 +400,7 @@ int main(int argc, char **argv) {
   }
 
   // 7. Witness interruption: Added (hollow rounded-square + plus + outward radial wave + hold arc)
-  {
+  if (!featuredOnly) {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 22);
     Snapshot s = makeBaseSnapshot();
     UiState ui = {};
@@ -394,7 +413,7 @@ int main(int argc, char **argv) {
   }
 
   // 8. Witness interruption: Let go (muted checkbox + dash + inward radial wave + CCW hold arc)
-  {
+  if (!featuredOnly) {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 30);
     Snapshot s = makeBaseSnapshot();
     UiState ui = {};
@@ -406,7 +425,7 @@ int main(int argc, char **argv) {
   }
 
   // 9. Incoming Review arrival card over Today ring
-  {
+  if (!featuredOnly) {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 35);
     Snapshot s = makeBaseSnapshot();
     UiState ui = {};
@@ -439,7 +458,7 @@ int main(int argc, char **argv) {
   }
 
   // 12. Sign-in pairing screen (server-rendered 29x29 QR matrix + fallback code)
-  {
+  if (!featuredOnly) {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 50);
     Snapshot s = {};
     s.state = NET_PAIRING;
@@ -484,7 +503,7 @@ int main(int argc, char **argv) {
   }
 
   // 13. Wi-Fi setup hotspot screen
-  {
+  if (!featuredOnly) {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 55);
     Snapshot s = {};
     s.state = NET_SETUP;
@@ -499,6 +518,7 @@ int main(int argc, char **argv) {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 56);
     Snapshot s = {};
     s.state = NET_CONNECTING;
+    s.accent = simAccent565;
     UiState ui = {};
     renderShot(outDir, "boot.png", s, ui, baseMs + 13000);
   }

@@ -103,6 +103,16 @@ static void setError(const char *msg) {
   xSemaphoreGive(lock);
 }
 
+static uint16_t savedAccent565 = 0;
+
+static void saveAccent(uint16_t c) {
+  if (!c || c == savedAccent565) return;
+  savedAccent565 = c;
+  prefs.begin("septena", false);
+  prefs.putUShort("accent", c);
+  prefs.end();
+}
+
 static void saveRefresh(const String &t) {
   refreshToken = t;
   prefs.begin("septena", false);
@@ -646,8 +656,9 @@ static bool fetchSnapshot() {
   parseHHMM(acct["quietHours"]["from"] | "23:00", qFrom, qDummy);
   parseHHMM(acct["quietHours"]["to"] | "07:00", qTo, qDummy);
 
+  // Use the account's synced dark-mode accent directly for all 9 presets
+  // (including Colorful -> #0A84FF, matching dark mode in the Septena apps).
   const char *accent = acct["accent"]["dark"] | "";
-  if (strcmp(acct["accent"]["id"] | "", "colorful") == 0) accent = BRAND_ACCENT;
   uint16_t accent565 = board.accent;
   if (strlen(accent) == 7 && accent[0] == '#') {
     const uint32_t v = strtoul(accent + 1, nullptr, 16);
@@ -842,6 +853,8 @@ static bool fetchSnapshot() {
   board.state = NET_READY;
   lockedBump();
   xSemaphoreGive(lock);
+
+  saveAccent(accent565);
 
   Serial.printf("snapshot rev %lu (%s): %u open, %u done, %u let go, %u working, %u rev, %u q%s\n",
                 (unsigned long)rev, day, board.openTotal, board.doneTodayCount,
@@ -1206,7 +1219,9 @@ void netBegin() {
   refreshToken = prefs.getString("refresh", "");
   apiHost = prefs.getString("host", SEPTENA_HOST);
   if (!apiHost.length()) apiHost = SEPTENA_HOST;
+  savedAccent565 = prefs.getUShort("accent", 0);
   prefs.end();
+  if (savedAccent565) board.accent = savedAccent565;
   Serial.printf("auth: %s (host %s)\n", refreshToken.length() ? "have a session" : "not signed in", apiHost.c_str());
   xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 1, nullptr, 0);
 }
