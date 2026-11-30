@@ -656,9 +656,10 @@ static bool fetchSnapshot() {
   parseHHMM(acct["quietHours"]["from"] | "23:00", qFrom, qDummy);
   parseHHMM(acct["quietHours"]["to"] | "07:00", qTo, qDummy);
 
-  // Use the account's synced dark-mode accent directly for all 9 presets
-  // (including Colorful -> #0A84FF, matching dark mode in the Septena apps).
+  // Use the account's synced dark-mode accent; tone Colorful's raw #0A84FF
+  // down to a calmer OLED blue (#3B7FD6) on pure-black AMOLED.
   const char *accent = acct["accent"]["dark"] | "";
+  if (strcmp(acct["accent"]["id"] | "", "colorful") == 0) accent = BRAND_ACCENT;
   uint16_t accent565 = board.accent;
   if (strlen(accent) == 7 && accent[0] == '#') {
     const uint32_t v = strtoul(accent + 1, nullptr, 16);

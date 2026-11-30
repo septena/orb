@@ -1638,7 +1638,7 @@ static void drawBoot(const char *status, const char *foot, uint16_t accent, uint
   const uint16_t dialRingCol = rgb(0x64, 0x64, 0x6A);
   const uint16_t dialTickBase = rgb(0x4E, 0x4E, 0x56);
   const uint16_t dialTickLit = rgb(0x8A, 0x8A, 0x94);
-  const uint16_t brand = accent ? accent : rgb(0x0A, 0x84, 0xFF);
+  const uint16_t brand = accent ? accent : rgb(0x3B, 0x7F, 0xD6);
   const float breath = 0.88f + 0.12f * (0.5f + 0.5f * sinf(ms / 900.0f));
   const uint16_t brandLive = blend565(BLACK, brand, (uint8_t)(breath * 255.0f));
 

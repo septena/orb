@@ -200,10 +200,10 @@ static OrbTask makeTask(const char *id, const char *title, const char *area,
   return t;
 }
 
-static uint16_t simAccent565 = 0x0C3F;  // Colorful (#0A84FF) in RGB565
+static uint16_t simAccent565 = 0x3BFA;  // OLED-tuned Colorful (#3B7FD6) in RGB565
 
 static uint16_t parseHex565(const char *hex) {
-  if (!hex || hex[0] != '#' || strlen(hex) != 7) return 0x0C3F;
+  if (!hex || hex[0] != '#' || strlen(hex) != 7) return 0x3BFA;
   const uint32_t v = (uint32_t)strtoul(hex + 1, nullptr, 16);
   const uint8_t r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
   return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
