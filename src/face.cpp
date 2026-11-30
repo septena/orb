@@ -1667,12 +1667,19 @@ static void drawBoot(const char *status, const char *foot, uint16_t accent, uint
     drawCapsule(CX + sa * r0, CY - ca * r0, CX + sa * r1, CY - ca * r1, 3.4f, tcol);
   }
 
-  // 3. Delicate 12 o'clock Persimmon north chevron.
+  // 3. Delicate 12 o'clock accent north chevron — catches beat 0 of the 7-beat
+  //    clockwise pulse so all 7 markers around the dial light in sequence.
+  float dn = phase;
+  if (dn > 3.5f) dn = 7.0f - dn;
+  const float nglow = dn < 1.2f ? (1.0f - dn / 1.2f) : 0.0f;
+  const uint16_t northBase = blend565(BLACK, brand, 175);
+  const uint16_t northLit = blend565(brand, INK, 115);
+  const uint16_t northCol = blend565(northBase, northLit, (uint8_t)(nglow * nglow * 255.0f));
   const float cvTop = CY - 203.0f;
   const float cvW = 19.0f, cvH = 44.0f, cvNotch = 32.0f;
   const float cvx[4] = {CX, CX + cvW, CX, CX - cvW};
   const float cvy[4] = {cvTop, cvTop + cvH, cvTop + cvNotch, cvTop + cvH};
-  drawQuad4x(cvx, cvy, brandLive);
+  drawQuad4x(cvx, cvy, northCol);
 
   // 4. Refined center Persimmon checkmark (~74% scale, 22 px stroke), giving the
   //    dial generous pitch-black breathing room on OLED.
