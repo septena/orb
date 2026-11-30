@@ -1,0 +1,470 @@
+// Native host renderer for Septena Orb state documentation.
+// Compiles the real firmware rendering code (src/face.cpp + src/text.cpp) against
+// minimal host shims (scripts/sim/) and saves pixel-exact 484x484 RGBA PNGs with
+// a circular AMOLED bezel cutout into docs/screens/.
+//
+// Build & run from the orb repo root:
+//   clang++ -std=c++17 -O2 -DBOARD_ROUND_175 -Iscripts/sim -Isrc \
+//     scripts/render_states.cpp src/face.cpp src/text.cpp -lz -o /tmp/orb_render
+//   /tmp/orb_render docs/screens
+
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <zlib.h>
+
+#include <string>
+#include <vector>
+
+#include "board_display.h"
+#include "face.h"
+
+static uint16_t hostFb[SCR_W * SCR_H];
+PortraitCanvas::PortraitCanvas(Arduino_G *) { _framebuffer = hostFb; }
+bool PortraitCanvas::begin(int32_t) { _framebuffer = hostFb; return true; }
+void PortraitCanvas::clear(uint16_t color) {
+  if (color == 0) {
+    memset(_framebuffer, 0, sizeof(hostFb));
+  } else {
+    for (int32_t i = 0; i < SCR_W * SCR_H; i++) _framebuffer[i] = color;
+  }
+}
+void PortraitCanvas::flush(bool) {}
+
+static PortraitCanvas canvas(nullptr);
+PortraitCanvas *gfx = &canvas;
+XPowersPMU PMU;
+bool pmuOk = false;
+
+static time_t simNowEpoch = 1795945320;
+extern "C" time_t time(time_t *p) {
+  if (p) *p = simNowEpoch;
+  return simNowEpoch;
+}
+
+// ---------------- Minimal RGBA PNG writer (zlib) ----------------
+
+static void putBe32(std::vector<uint8_t> &out, uint32_t v) {
+  out.push_back((uint8_t)((v >> 24) & 0xFF));
+  out.push_back((uint8_t)((v >> 16) & 0xFF));
+  out.push_back((uint8_t)((v >> 8) & 0xFF));
+  out.push_back((uint8_t)(v & 0xFF));
+}
+
+static void putChunk(std::vector<uint8_t> &out, const char type[4],
+                     const uint8_t *data, size_t len) {
+  putBe32(out, (uint32_t)len);
+  const size_t typePos = out.size();
+  out.insert(out.end(), type, type + 4);
+  if (len) out.insert(out.end(), data, data + len);
+  uLong crc = crc32(0L, Z_NULL, 0);
+  crc = crc32(crc, out.data() + typePos, (uInt)(len + 4));
+  putBe32(out, (uint32_t)crc);
+}
+
+static bool writePngRgba(const std::string &path, int w, int h,
+                         const std::vector<uint8_t> &rgba) {
+  std::vector<uint8_t> raw;
+  raw.reserve((size_t)h * (size_t)(w * 4 + 1));
+  for (int y = 0; y < h; y++) {
+    raw.push_back(0);  // filter type: None
+    const uint8_t *row = rgba.data() + (size_t)y * (size_t)w * 4;
+    raw.insert(raw.end(), row, row + (size_t)w * 4);
+  }
+  uLongf compCap = compressBound((uLong)raw.size());
+  std::vector<uint8_t> comp(compCap);
+  if (compress2(comp.data(), &compCap, raw.data(), (uLong)raw.size(), 9) != Z_OK) {
+    return false;
+  }
+  comp.resize(compCap);
+
+  static const uint8_t SIG[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+  std::vector<uint8_t> png(SIG, SIG + 8);
+  std::vector<uint8_t> ihdr;
+  putBe32(ihdr, (uint32_t)w);
+  putBe32(ihdr, (uint32_t)h);
+  ihdr.push_back(8);  // bit depth
+  ihdr.push_back(6);  // color type: RGBA
+  ihdr.push_back(0);  // compression
+  ihdr.push_back(0);  // filter
+  ihdr.push_back(0);  // interlace
+  putChunk(png, "IHDR", ihdr.data(), ihdr.size());
+  putChunk(png, "IDAT", comp.data(), comp.size());
+  putChunk(png, "IEND", nullptr, 0);
+
+  FILE *f = fopen(path.c_str(), "wb");
+  if (!f) return false;
+  const bool ok = fwrite(png.data(), 1, png.size(), f) == png.size();
+  fclose(f);
+  return ok;
+}
+
+static void saveRoundCutout(const std::string &path) {
+  const int pad = 9;
+  const int W = SCR_W + pad * 2;  // 484
+  const int H = SCR_H + pad * 2;  // 484
+  const float cx = W * 0.5f;
+  const float cy = H * 0.5f;
+  const float rGlass = SCR_W * 0.5f;   // 233.0
+  const float rBezel = rGlass + 6.5f;  // 239.5
+  const uint16_t *fb = gfx->fb();
+
+  std::vector<uint8_t> rgba((size_t)W * (size_t)H * 4, 0);
+  for (int y = 0; y < H; y++) {
+    for (int x = 0; x < W; x++) {
+      const float dx = (x + 0.5f) - cx;
+      const float dy = (y + 0.5f) - cy;
+      const float r = hypotf(dx, dy);
+      if (r > rBezel + 1.0f) continue;
+
+      float cr = 22.0f, cg = 22.0f, cb = 24.0f;  // matte dark hardware bezel
+      // Subtle specular ring near outer bezel rim so the orb reads cleanly on dark & light themes.
+      const float rimDist = fabsf(r - (rBezel - 1.2f));
+      if (rimDist < 1.2f) {
+        const float rim = (1.0f - rimDist / 1.2f) * 0.35f;
+        cr += rim * 48.0f;
+        cg += rim * 48.0f;
+        cb += rim * 52.0f;
+      }
+
+      if (r < rGlass + 0.75f) {
+        const int sx = x - pad;
+        const int sy = y - pad;
+        float gr = 0, gg = 0, gb = 0;
+        if (sx >= 0 && sx < SCR_W && sy >= 0 && sy < SCR_H) {
+          const uint16_t c565 = fb[sy * SCR_W + sx];
+          const uint8_t r5 = (c565 >> 11) & 0x1F;
+          const uint8_t g6 = (c565 >> 5) & 0x3F;
+          const uint8_t b5 = c565 & 0x1F;
+          gr = (float)((r5 << 3) | (r5 >> 2));
+          gg = (float)((g6 << 2) | (g6 >> 4));
+          gb = (float)((b5 << 3) | (b5 >> 2));
+        }
+        const float glassCov = fminf(1.0f, fmaxf(0.0f, rGlass + 0.5f - r));
+        cr = gr * glassCov + cr * (1.0f - glassCov);
+        cg = gg * glassCov + cg * (1.0f - glassCov);
+        cb = gb * glassCov + cb * (1.0f - glassCov);
+      }
+
+      const float outerCov = fminf(1.0f, fmaxf(0.0f, rBezel + 0.5f - r));
+      const size_t idx = ((size_t)y * (size_t)W + (size_t)x) * 4;
+      rgba[idx + 0] = (uint8_t)fminf(255.0f, fmaxf(0.0f, roundf(cr)));
+      rgba[idx + 1] = (uint8_t)fminf(255.0f, fmaxf(0.0f, roundf(cg)));
+      rgba[idx + 2] = (uint8_t)fminf(255.0f, fmaxf(0.0f, roundf(cb)));
+      rgba[idx + 3] = (uint8_t)fminf(255.0f, fmaxf(0.0f, roundf(outerCov * 255.0f)));
+    }
+  }
+  if (!writePngRgba(path, W, H, rgba)) {
+    fprintf(stderr, "failed to write %s\n", path.c_str());
+    exit(1);
+  }
+  printf("wrote %s\n", path.c_str());
+}
+
+// ---------------- Deterministic fixture builders ----------------
+
+static time_t makeUtcEpoch(int year, int month, int day, int hour, int minute, int second = 0) {
+  struct tm t = {};
+  t.tm_year = year - 1900;
+  t.tm_mon = month - 1;
+  t.tm_mday = day;
+  t.tm_hour = hour;
+  t.tm_min = minute;
+  t.tm_sec = second;
+  return timegm(&t);
+}
+
+static OrbTask makeTask(const char *id, const char *title, const char *area,
+                        DueState due = DUE_NONE, const char *deadline = "",
+                        bool done = false, bool inbox = false, bool starred = false,
+                        bool stuck = false, bool working = false, bool workedOnToday = false,
+                        bool review = false, const char *waitingOn = "") {
+  OrbTask t = {};
+  strlcpy(t.id, id, sizeof(t.id));
+  strlcpy(t.title, title, sizeof(t.title));
+  strlcpy(t.area, area, sizeof(t.area));
+  strlcpy(t.deadline, deadline, sizeof(t.deadline));
+  strlcpy(t.waitingOn, waitingOn, sizeof(t.waitingOn));
+  t.dueState = due;
+  t.done = done;
+  t.inbox = inbox;
+  t.starred = starred;
+  t.stuck = stuck;
+  t.working = working;
+  t.workedOnToday = workedOnToday;
+  t.review = review;
+  return t;
+}
+
+static Snapshot makeBaseSnapshot() {
+  Snapshot s = {};
+  s.state = NET_READY;
+  s.doneKnown = true;
+  s.fetchedMs = 1000;
+  s.accent = 0xFBA7;  // Persimmon (#FF7738) in RGB565
+  strlcpy(s.today, "2026-11-30", sizeof(s.today));
+  s.dailyReviewH = 18;
+  s.dailyReviewM = 0;
+  s.quietFromH = 23;
+  s.quietToH = 7;
+
+  // 14 tasks illustrating every segment type in Today order (Inbox first).
+  OrbTask list[] = {
+      makeTask("t01", "File studio electricity invoice", "", DUE_NONE, "", false, true),
+      makeTask("t02", "Approve snapshot PR", "Septena", DUE_NONE, "", false, false, false, false, false, false, true),
+      makeTask("t03", "Finalize Q4 hardware BOM", "Septena", DUE_PAST, "2026-11-28", false, false, true),
+      makeTask("t04", "Draft release notes for 2.4", "Septena", DUE_TODAY, "2026-11-30", false, false, false, false, false, true),
+      makeTask("t05", "Refactor ring SDF shader", "Septena", DUE_NONE, "", false, false, false, false, true),
+      makeTask("t06", "Review prototype enclosure CAD", "Hardware", DUE_SOON, "2026-12-03", false, false, false, false, false, false, false, "Elena"),
+      makeTask("t07", "Renew studio domain", "Admin", DUE_NONE, "", false, false, false, true),
+      makeTask("t08", "Book December train tickets", "Personal", DUE_SOON, "2026-12-04", false),
+      makeTask("t09", "Send updated press kit", "Launch", DUE_NONE, "", false),
+      makeTask("t10", "Morning inbox triage", "Daily", DUE_NONE, "", true),
+      makeTask("t11", "Ship CD5 companion API", "Septena", DUE_NONE, "", true),
+      makeTask("t12", "Update house language guide", "Docs", DUE_NONE, "", true),
+      makeTask("t13", "Calibrate AMOLED brightness", "Hardware", DUE_NONE, "", true),
+      makeTask("t14", "Sync with design team", "Septena", DUE_NONE, "", true),
+  };
+  s.count = (uint8_t)(sizeof(list) / sizeof(list[0]));
+  for (uint8_t i = 0; i < s.count; i++) s.tasks[i] = list[i];
+  s.openTotal = 9;
+  s.doneTodayCount = 5;
+  s.workingCount = 1;
+  s.dueTodayCount = 1;
+  s.pastDueCount = 1;
+  s.reviewCount = 1;
+  s.questionCount = 1;
+
+  // Two review items: 1 question + 1 hand-off.
+  s.reviewN = 2;
+  s.review[0] = {};
+  s.review[0].t = makeTask("q01", "Pick firmware channel for beta testers", "Septena", DUE_NONE, "", false, false, false, false, false, false, true);
+  strlcpy(s.review[0].note, "Should the desk orb default to stable or weekly builds?", sizeof(s.review[0].note));
+  strlcpy(s.review[0].key, "q1", sizeof(s.review[0].key));
+  s.review[0].question = true;
+  s.review[0].optionN = 3;
+  strlcpy(s.review[0].options[0], "Stable releases", sizeof(s.review[0].options[0]));
+  strlcpy(s.review[0].options[1], "Weekly beta", sizeof(s.review[0].options[1]));
+  strlcpy(s.review[0].options[2], "Ask me later", sizeof(s.review[0].options[2]));
+
+  s.review[1] = {};
+  s.review[1].t = s.tasks[1];
+  strlcpy(s.review[1].note, "All 831 backend tests passed and OpenAPI spec is updated.", sizeof(s.review[1].note));
+  strlcpy(s.review[1].key, "2026-11-30T09:10:00Z", sizeof(s.review[1].key));
+  s.review[1].question = false;
+
+  // Week ahead fixture.
+  s.weekValid = true;
+  const char *dates[7] = {"2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"};
+  const uint8_t counts[7] = {5, 3, 6, 4, 2, 1, 4};
+  const bool dues[7] = {false, false, true, true, false, false, false};
+  for (int i = 0; i < 7; i++) {
+    s.week[i] = {};
+    strlcpy(s.week[i].date, dates[i], sizeof(s.week[i].date));
+    s.week[i].count = counts[i];
+    s.week[i].due = dues[i];
+  }
+  s.week[0].titleN = 3;
+  strlcpy(s.week[0].titles[0], "Review PCB revision B", sizeof(s.week[0].titles[0]));
+  strlcpy(s.week[0].titles[1], "Prepare customer onboarding call", sizeof(s.week[0].titles[1]));
+  strlcpy(s.week[0].titles[2], "Test TRMNL e-ink snapshot", sizeof(s.week[0].titles[2]));
+
+  return s;
+}
+
+static void renderShot(const std::string &dir, const char *name,
+                       const Snapshot &s, const UiState &ui, uint32_t ms) {
+  // Settle softenMiddle() so static transition dimming never fades the capture.
+  faceDraw(s, ui, ms > 300 ? ms - 300 : 1);
+  faceDraw(s, ui, ms);
+  saveRoundCutout(dir + "/" + name);
+}
+
+int main(int argc, char **argv) {
+  const std::string outDir = argc > 1 ? argv[1] : "docs/screens";
+  mkdir(outDir.c_str(), 0755);
+
+  setenv("TZ", "UTC0", 1);
+  tzset();
+  faceBegin();
+
+  const uint32_t baseMs = 50000;
+
+  // 1. Daytime Today face (all ring segment states visible)
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 9, 42);
+    Snapshot s = makeBaseSnapshot();
+    UiState ui = {};
+    renderShot(outDir, "today.png", s, ui, baseMs);
+  }
+
+  // 2. Evening Done-first face (after 18:00 dailyReviewTime)
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 19, 15);
+    Snapshot s = makeBaseSnapshot();
+    // Flip 4 more tasks done for a realistic evening balance (9 done, 5 left)
+    for (int i = 5; i <= 8; i++) s.tasks[i].done = true;
+    s.openTotal = 5;
+    s.doneTodayCount = 9;
+    UiState ui = {};
+    renderShot(outDir, "evening.png", s, ui, baseMs + 1000);
+  }
+
+  // 3. Day cleared + comet flourish mid-orbit
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 17, 40);
+    Snapshot s = makeBaseSnapshot();
+    s.count = 10;
+    for (int i = 0; i < s.count; i++) {
+      s.tasks[i].done = true;
+      s.tasks[i].review = false;
+      s.tasks[i].working = false;
+      s.tasks[i].stuck = false;
+      s.tasks[i].dueState = DUE_NONE;
+    }
+    s.openTotal = 0;
+    s.doneTodayCount = 10;
+    s.reviewCount = 0;
+    s.questionCount = 0;
+    s.reviewN = 0;
+    s.workingCount = 0;
+    s.dueTodayCount = 0;
+    s.pastDueCount = 0;
+    UiState ui = {};
+    ui.clearedAt = baseMs + 2000 - 210;  // comet sweeping cleanly past upper-right
+    renderShot(outDir, "cleared.png", s, ui, baseMs + 2000);
+  }
+
+  // 4. Active Do session (continuous timer ring)
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 14, 20);
+    Snapshot s = makeBaseSnapshot();
+    s.doing.active = true;
+    strlcpy(s.doing.sessionId, "do_1", sizeof(s.doing.sessionId));
+    strlcpy(s.doing.taskId, "t04", sizeof(s.doing.taskId));
+    strlcpy(s.doing.title, "Draft release notes for 2.4", sizeof(s.doing.title));
+    s.doing.startedEpoch = simNowEpoch - (8 * 60 + 48);  // 16:12 left of 25:00
+    s.doing.plannedMinutes = 25;
+    UiState ui = {};
+    renderShot(outDir, "doing.png", s, ui, baseMs + 3000);
+  }
+
+  // 5. Selected task view
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 9, 42);
+    Snapshot s = makeBaseSnapshot();
+    UiState ui = {};
+    ui.sel = 2;  // "Finalize Q4 hardware BOM" (starred + overdue)
+    renderShot(outDir, "task.png", s, ui, baseMs + 4000);
+  }
+
+  // 6. Witness interruption: Done (canonical rounded-square checkbox + outward radial wave + hold arc)
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 15);
+    Snapshot s = makeBaseSnapshot();
+    s.tasks[3].done = true;
+    UiState ui = {};
+    const uint32_t t = baseMs + 5000;
+    ui.ghostAt = t - 360;
+    ui.ghostN = 1;
+    strlcpy(ui.ghostTitle, "Draft release notes for 2.4", sizeof(ui.ghostTitle));
+    ui.fillAt = t - 360;
+    ui.fillN = 1;
+    strlcpy(ui.fillIds[0], "t04", sizeof(ui.fillIds[0]));
+    renderShot(outDir, "witness-done.png", s, ui, t);
+  }
+
+  // 7. Witness interruption: Added (hollow rounded-square + plus + outward radial wave + hold arc)
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 22);
+    Snapshot s = makeBaseSnapshot();
+    UiState ui = {};
+    const uint32_t t = baseMs + 6000;
+    ui.addAt = t - 380;
+    ui.addN = 1;
+    strlcpy(ui.addWho, "Claude", sizeof(ui.addWho));
+    strlcpy(ui.addTitle, "Verify companion ETag cache", sizeof(ui.addTitle));
+    renderShot(outDir, "witness-added.png", s, ui, t);
+  }
+
+  // 8. Witness interruption: Let go (muted checkbox + dash + inward radial wave + CCW hold arc)
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 30);
+    Snapshot s = makeBaseSnapshot();
+    UiState ui = {};
+    const uint32_t t = baseMs + 7000;
+    ui.letGoAt = t - 340;
+    ui.letGoN = 1;
+    strlcpy(ui.letGoTitle, "Compare alternate bezel vendors", sizeof(ui.letGoTitle));
+    renderShot(outDir, "witness-letgo.png", s, ui, t);
+  }
+
+  // 9. Incoming Review arrival card over Today ring
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 35);
+    Snapshot s = makeBaseSnapshot();
+    UiState ui = {};
+    const uint32_t t = baseMs + 8000;
+    ui.cardAt = t - 360;
+    ui.cardN = 1;
+    strlcpy(ui.cardId, "t02", sizeof(ui.cardId));
+    renderShot(outDir, "review-card.png", s, ui, t);
+  }
+
+  // 10. Review screen (agent question with multiple-choice options)
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 40);
+    Snapshot s = makeBaseSnapshot();
+    UiState ui = {};
+    ui.view = VIEW_REVIEW;
+    ui.reviewSel = 0;
+    ui.pick = 0;
+    renderShot(outDir, "review.png", s, ui, baseMs + 9000);
+  }
+
+  // 11. Week ahead screen
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 45);
+    Snapshot s = makeBaseSnapshot();
+    UiState ui = {};
+    ui.view = VIEW_WEEK;
+    ui.weekSel = 0;
+    renderShot(outDir, "week.png", s, ui, baseMs + 10000);
+  }
+
+  // 12. Sign-in pairing screen
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 50);
+    Snapshot s = {};
+    s.state = NET_PAIRING;
+    strlcpy(s.pairCode, "K7M4-Q9PX", sizeof(s.pairCode));
+    UiState ui = {};
+    renderShot(outDir, "pairing.png", s, ui, baseMs + 11000);
+  }
+
+  // 13. Wi-Fi setup hotspot screen
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 55);
+    Snapshot s = {};
+    s.state = NET_SETUP;
+    strlcpy(s.setupAp, "Septena-Orb-3D06", sizeof(s.setupAp));
+    strlcpy(s.setupPass, "4829-1703", sizeof(s.setupPass));
+    UiState ui = {};
+    renderShot(outDir, "setup.png", s, ui, baseMs + 12000);
+  }
+
+  // 14. Boot / joining Wi-Fi screen
+  {
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 56);
+    Snapshot s = {};
+    s.state = NET_CONNECTING;
+    UiState ui = {};
+    renderShot(outDir, "boot.png", s, ui, baseMs + 13000);
+  }
+
+  return 0;
+}

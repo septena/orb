@@ -1,118 +1,187 @@
-# tinyseptena
+# Septena Orb (`orb`)
 
-Your [Septena](https://septena.app) Today as a ring, on the
+Your [Septena](https://septena.app) Today as a calm desk instrument on the
 [Waveshare ESP32-S3-Touch-AMOLED-1.75](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75)
-round display (466x466) over Wi-Fi.
+round display (466×466) over Wi-Fi.
+
+<p align="center">
+  <img src="docs/screens/today.png" alt="Today face" width="210" />
+  <img src="docs/screens/evening.png" alt="Evening Done-first face" width="210" />
+  <img src="docs/screens/doing.png" alt="Active Do timer" width="210" />
+</p>
 
 ## What it shows
 
-One equal ring segment per task on Today, in the app's order (Inbox first).
+One rounded checkbox tile per task on Today, in the app's order (Inbox first).
 It works like an advent calendar: each task keeps its slot all day, and a
-completed task fills its slot rather than leaving the ring.
+completed task fills solid in your accent rather than leaving the ring.
 
-| Segment | Means |
+| Ring segment | Means |
 | --- | --- |
-| your accent, full | done today (on any device) |
-| your accent, dim | open |
-| amber | on Today 7 days or more |
-| hollow | in the Inbox |
-| white, breathing | waits in Review (an agent finished it) |
+| neutral gray, hollow rounded box | open Today task |
+| your accent, solid rounded box | done today (on any device) |
+| neutral gray, hollow + inner fill | open task worked on today (stopped `Do` session) |
+| faint gray, hollow | in the Inbox, or delegated (`Waiting on <person>`) |
+| your accent, hollow & breathing | an agent currently holds a live claim (`Working`) |
+| amber, hollow | server-flagged `stuck` |
+| white, solid & breathing | waits in Review (an agent handed work back or asked) |
 
-A star on a slot is a starred task. A thin line just inside a slot is its
-deadline: short and grey within 7 days, longer and red today, the whole slot
-in red when overdue (the apps use red for both).
+A yellow **star** marks a starred task. A thin bar just inside a slot marks its
+deadline: short and gray within 7 days, half-width in your accent when due
+today, and full-width in your accent when overdue.
 
-The accent is the one you picked in Septena (Settings, Display). Under
-Colorful, the default, it is Persimmon, the brand color.
+The accent comes from your Septena account (`Settings ▸ Display`). Under
+**Colorful** (the default), it is Persimmon (`#FF7738`).
 
-The middle shows the time, how many tasks are left, and one line of what is
-overdue or due today, else stuck, else
-the next deadline this week. Over the time: how many hand-offs and questions
-wait for you.
+### Home face states
 
-What happens elsewhere shows on an idle ring, one thing at a time:
+<table>
+  <tr>
+    <td align="center"><img src="docs/screens/today.png" alt="Today daytime" width="185" /><br /><strong>Daytime Today</strong></td>
+    <td align="center"><img src="docs/screens/evening.png" alt="Evening Done-first" width="185" /><br /><strong>Evening Done-first</strong></td>
+    <td align="center"><img src="docs/screens/cleared.png" alt="Today is clear" width="185" /><br /><strong>Day cleared</strong></td>
+    <td align="center"><img src="docs/screens/doing.png" alt="Active Do" width="185" /><br /><strong>Active Do</strong></td>
+  </tr>
+</table>
 
-| What | Shows |
+- **Daytime Today:** Quiet clock at the top, open count and white `of X` in the
+  center, and up to two stacked notices at the bottom:
+  1. Agent attention (`X to review`, `X questions`, or `X need you` when both
+     are waiting), else `X agent working`.
+  2. Deadlines in your accent (`X overdue`, `X due today`, or
+     `X overdue, Y due`), else `X waiting` (delegated), else the next upcoming
+     deadline (`Next: …`).
+- **Evening Done-first:** From your account's `dailyReviewTime` (default
+  `18:00`) until quiet hours, the center flips to what you finished (`9` in your
+  accent, `done • 5 left` below).
+- **Day cleared:** Once every Today task is complete, the orb plays Septena's
+  accent comet flourish once around the glass (at most once a day) and settles
+  on `Today is clear` + how many moved (`10 done`, never `0 done`).
+- **Active `Do`:** Synced with Septena's server `Do` session across every
+  device. The task ring becomes a continuous timer ring with the active title
+  and remaining/elapsed time. When a planned timer finishes, one calm radial
+  wave sweeps across the glass. Tap the center for **Stop for now / Keep
+  going**; hold to finish.
+- **Quiet hours:** During your account's quiet window (default `23:00–07:00`),
+  the display dims to night brightness and suppresses transient interruption
+  cards; only the ring and count update silently.
+
+## Interruptions & witness moments
+
+Changes from your phone, Mac, or agents play one unified radial animation on an
+idle Today ring, using Septena's canonical rounded-square checkbox and motion
+tokens (`src/motion.h`):
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screens/witness-done.png" alt="Done witness" width="185" /><br /><strong>Done (4.5 s)</strong></td>
+    <td align="center"><img src="docs/screens/witness-added.png" alt="Added witness" width="185" /><br /><strong>Added (4.5 s)</strong></td>
+    <td align="center"><img src="docs/screens/witness-letgo.png" alt="Let go witness" width="185" /><br /><strong>Let go (4.5 s)</strong></td>
+    <td align="center"><img src="docs/screens/review-card.png" alt="Review arrival card" width="185" /><br /><strong>Review / Question (8 s)</strong></td>
+  </tr>
+</table>
+
+| Event | Animation & overlay |
 | --- | --- |
-| an agent hands work over | a circle opens across the ring; a card with the title and note for 8 s. Hold to accept, tap to open Review |
-| an agent asks a question | the same circle and a card with the question; tap to see the answers |
-| a task is added by you or an agent | its slot opens; "Added" or "Added by Claude" and the title for 3 s |
-| a task is done | its slot fills with the app's stamp ring; "Just done" and the title for 3 s |
-
-At night only the ring and the count change.
+| Task completed (anywhere) | Slot fills with stamp pulse; outward radial wave across the glass, clockwise circular hold arc, filled rounded-square check, `DONE` + title for 4.5 s |
+| Task added (by you or an agent) | New slot grows open; outward radial wave, clockwise hold arc, hollow rounded-square `+`, `ADDED` or `ADDED BY <AGENT>` + title for 4.5 s |
+| Task let go (cancelled / swept) | Inward muted radial wave (bezel → center), counterclockwise hold arc, muted hollow rounded-square `–`, `LET GO` + title for 4.5 s |
+| Agent hands work over / asks a question | Outward white radial wave, 8 s circular hold arc, card with title and note/question; hold to accept or tap to open Review |
 
 ## Screens
 
-BOOT steps through three screens; dots at the bottom show which one. The
-Inbox has no screen of its own: it is the band at the top of Today, drawn as
-grey outlines.
+`BOOT` steps through three screens (pager dots at the bottom). Left alone for
+20 s, any screen returns to Today.
 
-| Screen | Shows | Hold the middle (or BOOT) |
+<table>
+  <tr>
+    <td align="center"><img src="docs/screens/task.png" alt="Selected task" width="185" /><br /><strong>Selected task</strong></td>
+    <td align="center"><img src="docs/screens/week.png" alt="Week ahead" width="185" /><br /><strong>Week ahead</strong></td>
+    <td align="center"><img src="docs/screens/review.png" alt="Review screen" width="185" /><br /><strong>Review &amp; questions</strong></td>
+  </tr>
+</table>
+
+| Screen | Shows | Hold the middle (or `BOOT`) |
 | --- | --- | --- |
-| Today | the ring of today's tasks | complete the open task |
-| Week ahead | seven boxes from tomorrow, filled by how full each day is; red dot on a deadline | |
-| Review | what agents ask and hand back | confirm the chosen row |
+| **Today** | Ring of today's tasks, or the active `Do` session | Finish the selected open task (or active `Do`) |
+| **Task** (tap center or ring) | Highlighted slot with area, title, deadline, or `Waiting on <person>` | Finish (or accept if in Review); tap center to start `Do` |
+| **Week ahead** | Seven rounded boxes from tomorrow scaled by load; dot on a deadline | — |
+| **Review** | Open agent questions (up to 4 options) and hand-offs (`Accept` / `Send back`) | Confirm the chosen row |
 
-When the last open task on Today is done, here or on the phone, the orb
-plays the app's day-cleared flourish: a comet in your accent that orbits the
-ring once. At most once a day.
+## Boot, setup & connection states
 
-A pinned task takes the middle of the Today ring, with the count under it. A
-hold there completes it. The pin stays on this orb, survives a restart, and
-ends when the task is done or leaves Today.
+<table>
+  <tr>
+    <td align="center"><img src="docs/screens/boot.png" alt="Boot / Joining Wi-Fi" width="185" /><br /><strong>Boot / Joining Wi-Fi</strong></td>
+    <td align="center"><img src="docs/screens/setup.png" alt="Wi-Fi setup" width="185" /><br /><strong>Wi-Fi setup</strong></td>
+    <td align="center"><img src="docs/screens/pairing.png" alt="Sign in pairing" width="185" /><br /><strong>Sign in</strong></td>
+  </tr>
+</table>
 
-In Review, a hand-off has Accept and Send back, and a question has its answers
-(the first four; the rest are on your phone). Send back from the orb carries no
-words.
+| State | Shown on screen |
+| --- | --- |
+| **Joining Wi-Fi** (`NET_CONNECTING`) | Septena dial icon, `Joining Wi-Fi`, hint to hold `BOOT` 5 s for Wi-Fi setup |
+| **Wi-Fi setup** (`NET_SETUP`) | Soft-AP hotspot name, 8-digit password, and captive portal instructions (also configures optional self-hosted server URL) |
+| **Setting the clock** (`NET_NO_TIME`) | Septena dial icon, `Setting the clock` while NTP syncs for TLS |
+| **Sign in** (`NET_PAIRING`) | 8-character pairing code (refreshes every 10 min); approve under Septena **Settings ▸ Approve a sign-in** |
+| **Loading Today / Offline / Refreshing** | Quiet footer status line at the bottom of the face without hiding your last known ring |
 
 ## Controls
 
 | Input | Action |
 | --- | --- |
-| touch the ring | pick the item under your finger; slide along the ring to move |
-| swipe across the middle | next / previous item |
-| tap the middle of the Today ring | open the pinned task, else the first open one |
-| tap the middle of an open task | pin it as the one to do now, or unpin it |
-| touch a row in Review | choose it (a review starts on Accept) |
-| BOOT | next screen |
-| hold BOOT | same as holding the middle; on a screen with nothing to act on, 5 s opens Wi-Fi setup (unpin first) |
-| PWR | back to the Today ring; on the Today ring, refresh |
+| Touch or slide along the ring | Inspect the task or day under your finger |
+| Swipe across the middle | Next / previous task, day, or review item |
+| Tap the middle of Today | Open the first open task; during active `Do`, open `Stop for now` / `Keep going` |
+| Tap the middle of an open task | Start a server-synced `Do` session |
+| Touch a row in Review | Select an option (`Accept`, `Send back`, or a question answer) |
+| `BOOT` | Next screen (`Today` → `Week ahead` → `Review`) |
+| Hold `BOOT` | Same as holding the middle; when idle on a screen with nothing to act on, 5 s opens Wi-Fi setup |
+| `PWR` | Return to Today; on Today, force an immediate refresh |
 
-What it is for: [docs/PRODUCT.md](docs/PRODUCT.md). What comes next:
+Design background: [docs/PRODUCT.md](docs/PRODUCT.md). Roadmap:
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
-Left alone for 20 s, every screen goes back to the Today ring.
+## Data & Companion API
 
-## Sign in
+The orb talks to `api.septena.app` (or a self-hosted server saved in NVS under
+namespace `septena`, key `host`) over TLS using the open Companion Snapshot API:
 
-On first start the orb shows an 8-character code. In Septena open Settings,
-then **Approve a sign-in**, and enter it. The orb then holds an ordinary app
-session. It does not show in Septena's Devices & Access list yet (septena
-issue #358), so it cannot be signed out from there.
+- **`GET /v1/companion/snapshot`** with `If-None-Match` (`ETag` / `304 Not Modified`)
+  delivers Today, Week ahead, active `Do`, agent attention items, typed witness
+  events (`done`, `let_go`, `added`), and account preferences (`accent`,
+  `posixTz`, `dailyReviewTime`, `quietHours`) in a single call.
+- **`/v1/tasks/live`** WebSocket triggers immediate refreshes on changes (polling
+  drops from every 30 s to every 2 min while connected).
+- **Companion verbs:** `POST /v1/tasks/<id>/{complete,accept,send_back,answer}`
+  and `POST /v1/do/{start,stop,complete}`.
 
-## Build and flash
+Task notes are discarded during parsing; the orb keeps only titles, area names,
+dates, and review prompts in RAM.
 
-Needs [PlatformIO](https://platformio.org/).
+## Build, flash & state screenshots
+
+Needs [PlatformIO](https://platformio.org/):
 
 ```sh
 pio run -t upload
 ```
 
-Fonts (Inter, SIL OFL 1.1) and the TLS roots are generated:
+Regenerate fonts (Inter, SIL OFL 1.1), motion tokens, icon, and TLS roots:
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install pillow
 .venv/bin/python scripts/build_assets.py
 ```
 
-Wi-Fi networks can be built in through `src/secrets.h` (copy
-`src/secrets.example.h`); otherwise hold BOOT and set it up from a phone.
+Wi-Fi credentials can be compiled in via `src/secrets.h` (copy
+`src/secrets.example.h`), or configured on-device by holding `BOOT` for 5 s.
 
-## Data
+Regenerate the round-cutout README screenshots directly from the real firmware
+renderer (`src/face.cpp` + `src/text.cpp`):
 
-The orb talks to `api.septena.app` over TLS, the thin-client API the Apple
-Watch uses: `GET /v1/tasks` with the views `today`, `review`, `questions`,
-`completed` and `added` every 30 seconds, `upcoming` every 2 minutes, and
-`POST /v1/tasks/<id>/` with `complete`, `accept`, `send_back` and `answer`. It keeps titles, area names, dates and the
-agent's review note. A WebSocket (`/v1/tasks/live`) says when something
-changed, and the orb then polls every 2 minutes instead. Task notes are dropped as the response is parsed.
+```sh
+clang++ -std=c++17 -O2 -DBOARD_ROUND_175 -Iscripts/sim -Isrc \
+  scripts/render_states.cpp src/face.cpp src/text.cpp -lz -o /tmp/orb_render
+/tmp/orb_render docs/screens
+```
