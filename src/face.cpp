@@ -1017,17 +1017,21 @@ static void waitingCounts(const Snapshot &s, uint8_t *reviews, uint8_t *question
 }
 
 // Choice pills (Review full-screen choices & active Do menu).
-static const int16_t ROW_H = 34, ROW_GAP = 6;
+static const int16_t ROW_H = 48, ROW_GAP = 14;
 
 uint8_t faceChoiceCount(const ReviewItem &r) { return r.question ? r.optionN : 2; }
 
 static void reviewRowMetrics(const ReviewItem &r, int16_t *rowH, int16_t *rowGap) {
-  if (faceChoiceCount(r) >= 4) {
-    *rowH = 36;
-    *rowGap = 6;
-  } else {
+  const uint8_t n = faceChoiceCount(r);
+  if (n >= 4) {
     *rowH = 40;
-    *rowGap = 8;
+    *rowGap = 10;
+  } else if (n == 3) {
+    *rowH = 46;
+    *rowGap = 12;
+  } else {
+    *rowH = 52;
+    *rowGap = 16;
   }
 }
 
@@ -1035,15 +1039,15 @@ static int16_t rowsTop(const ReviewItem &r) {
   int16_t rowH, rowGap;
   reviewRowMetrics(r, &rowH, &rowGap);
   const uint8_t n = faceChoiceCount(r);
-  return CY + 140 - (int16_t)n * (rowH + rowGap) + rowGap;
+  return CY + 146 - (int16_t)n * (rowH + rowGap) + rowGap;
 }
 
 static void pillBox(int16_t topY, uint8_t i, int16_t *x, int16_t *y, int16_t *w) {
   *y = topY + i * (ROW_H + ROW_GAP);
-  const float inner = RING_IN - 16;
+  const float inner = RING_IN - 12;
   const float far = fmaxf(fabsf(*y - CY), fabsf(*y + ROW_H - CY));
   const float half = far < inner ? sqrtf(inner * inner - far * far) : 60;
-  *w = (int16_t)fminf(2 * half, 250);
+  *w = (int16_t)fminf(2 * half, 280);
   *x = CX - *w / 2;
 }
 
@@ -1054,7 +1058,7 @@ static void reviewPillBox(const ReviewItem &r, uint8_t i, int16_t *x, int16_t *y
   *y = rowsTop(r) + i * (rowH + rowGap);
   const float far = fmaxf(fabsf(*y - CY), fabsf(*y + rowH - CY));
   const float half = far < REV_R ? sqrtf(REV_R * REV_R - far * far) : 80;
-  *w = (int16_t)fminf(2 * half, 348.0f);
+  *w = (int16_t)fminf(2 * half, 356.0f);
   *x = CX - *w / 2;
 }
 
@@ -1062,21 +1066,23 @@ int8_t faceChoiceAt(const ReviewItem &r, int16_t tx, int16_t ty) {
   int16_t rowH, rowGap;
   reviewRowMetrics(r, &rowH, &rowGap);
   (void)rowH;
+  const int16_t slop = rowGap / 3;
   for (uint8_t i = 0; i < faceChoiceCount(r); i++) {
     int16_t x, y, w, h;
     reviewPillBox(r, i, &x, &y, &w, &h);
-    if (tx >= x - 8 && tx < x + w + 8 && ty >= y - rowGap / 2 && ty < y + h + rowGap / 2) return i;
+    if (tx >= x - 8 && tx < x + w + 8 && ty >= y - slop && ty < y + h + slop) return i;
   }
   return -1;
 }
 
-static const int16_t DO_MENU_TOP = CY + 28;
+static const int16_t DO_MENU_TOP = CY + 16;
 
 int8_t faceDoMenuAt(int16_t tx, int16_t ty) {
+  const int16_t slop = ROW_GAP / 3;
   for (uint8_t i = 0; i < 2; i++) {
     int16_t x, y, w;
     pillBox(DO_MENU_TOP, i, &x, &y, &w);
-    if (tx >= x - 8 && tx < x + w + 8 && ty >= y - ROW_GAP / 2 && ty < y + ROW_H + ROW_GAP / 2) return i;
+    if (tx >= x - 8 && tx < x + w + 8 && ty >= y - slop && ty < y + ROW_H + slop) return i;
   }
   return -1;
 }
@@ -1172,7 +1178,7 @@ static void drawDo(const Snapshot &s, const UiState &ui, uint32_t ms) {
       int16_t x, y, w;
       pillBox(DO_MENU_TOP, i, &x, &y, &w);
       drawPill(x, y, w, ROW_H, i == 0 ? s.accent : INK, i == 0 ? 75 : 34, s.accent, 0);
-      txtCenter(inter_body, ROWS[i], CX, y + 23, INK);
+      txtCenter(inter_body, ROWS[i], CX, y + (ROW_H + 13) / 2, INK);
     }
     drawStatusLine(s, ui, ms);
     return;
@@ -1466,7 +1472,7 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
   const char *hint = t.done      ? ""
                    : ui.hold > 0 ? "Keep holding"
                    : t.review    ? "Hold to accept"
-                                 : "Hold to finish  \xE2\x80\xA2  Tap to Do";
+                                 : "Hold: finish  \xE2\x80\xA2  2x tap: Do";
   if (hint[0]) txtCenter(inter_small, hint, CX, CY + 108, ui.hold > 0 ? s.accent : HINT, 1);
 }
 

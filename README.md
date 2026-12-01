@@ -140,7 +140,8 @@ between Today and Review. Left alone for 20 s, any screen returns to Today.
 | Touch or slide along the ring | Inspect the task under your finger |
 | Swipe across the middle | Next / previous task or review item |
 | Tap the middle of Today | Open the first open task; during active `Do`, open `Stop for now` / `Keep going` |
-| Tap the middle of an open task | Start a server-synced `Do` session |
+| Tap the middle of a task | Return to Today |
+| Double-tap the middle of an open task | Start a server-synced `Do` session |
 | Touch a row in Review | Select an option (`Accept`, `Send back`, or a question answer) |
 | `PWR` (left) | Step through undone Today tasks or unhandled Review items one by one |
 | `BOOT` (right) | Back to Today home if an item/menu is open, otherwise toggle `Today ↔ Review` |

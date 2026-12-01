@@ -5,8 +5,8 @@
 //
 //   Today   the ring of today's tasks, or the active server-synced Do (#18).
 //           Touch the ring to open the task under the finger (slide to move);
-//           hold the middle to complete it; tap the middle of an open task to
-//           start a Do. During a Do, hold to finish or tap for Stop for now /
+//           tap the middle to go back, double-tap to start a Do, hold to
+//           complete it. During a Do, hold to finish or tap for Stop for now /
 //           Keep going.
 //   Review  what agents ask and hand back. Use the full screen; touch the outer
 //           rim (or press PWR) to step through items; tap a row to choose, hold
@@ -40,6 +40,9 @@ static bool scrubbing = false;
 static bool scrubMoved = false;
 static int16_t scrubStartSel = -1;
 static uint32_t lastTouchMs = 0;
+static const uint32_t DOUBLE_TAP_MS = 280;
+static uint32_t pendingBackAt = 0;
+static int16_t pendingBackSel = -1;
 static const uint32_t TASK_IDLE_MS = 20000;
 static const uint32_t SETUP_HOLD_MS = 5000;
 static const uint32_t WHISPER_FIRST_MS = 120000;      // first ambient whisper 2 min after boot
@@ -192,6 +195,8 @@ static void goToday() {
   ui.doMenu = false;
   ui.hold = 0;
   holdArmed = false;
+  pendingBackAt = 0;
+  pendingBackSel = -1;
 }
 
 static void select(int16_t i) {
@@ -201,6 +206,8 @@ static void select(int16_t i) {
   ui.doMenu = false;
   ui.hold = 0;
   holdArmed = false;
+  pendingBackAt = 0;
+  pendingBackSel = -1;
 }
 
 static int16_t firstOpen() {
@@ -489,6 +496,8 @@ static void openCard() {
 
 static bool handleButtons(const InputFrame &in, uint32_t ms) {
   if (in.aDown && !bootSince) {
+    pendingBackAt = 0;
+    pendingBackSel = -1;
     bootSince = ms ? ms : 1;
     bootUsed = faceCard(ui) && ms - ui.cardAt < CARD_GUARD_MS;
   }
@@ -530,6 +539,8 @@ static bool handleButtons(const InputFrame &in, uint32_t ms) {
     return true;
   }
   if (in.bPressed) {
+    pendingBackAt = 0;
+    pendingBackSel = -1;
     if (ready) {
       endCard();
       endWhisper();
@@ -581,6 +592,8 @@ static void handleInput(const InputFrame &in, uint32_t ms) {
     endCard();
     endWhisper();
     ui.doMenu = false;
+    pendingBackAt = 0;
+    pendingBackSel = -1;
     scrubbing = true;
     scrubMoved = false;
     scrubStartSel = sel;
@@ -647,9 +660,20 @@ static void handleInput(const InputFrame &in, uint32_t ms) {
           select(firstOpen());
         }
       } else if (!snap.tasks[ui.sel].done && !snap.tasks[ui.sel].review) {
-        // #18: Tap the middle of an open task starts a server-synced Do.
-        Serial.printf("tap: start Do %s\n", snap.tasks[ui.sel].title);
-        netStartDo(snap.tasks[ui.sel].id);
+        if (pendingBackAt && pendingBackSel == ui.sel && (ms - pendingBackAt) <= DOUBLE_TAP_MS) {
+          // Double-tap the middle of an open task starts a server-synced Do.
+          pendingBackAt = 0;
+          pendingBackSel = -1;
+          Serial.printf("double-tap: start Do %s\n", snap.tasks[ui.sel].title);
+          netStartDo(snap.tasks[ui.sel].id);
+          goToday();
+        } else {
+          pendingBackAt = ms ? ms : 1;
+          pendingBackSel = ui.sel;
+        }
+      } else {
+        pendingBackAt = 0;
+        pendingBackSel = -1;
         goToday();
       }
     }
@@ -682,6 +706,16 @@ void loop() {
   boardInputPoll(&in);
   takeSnapshot();
   handleInput(in, ms);
+  if (pendingBackAt) {
+    if (ui.view != VIEW_TODAY || ui.sel != pendingBackSel || ui.hold > 0 || scrubbing) {
+      pendingBackAt = 0;
+      pendingBackSel = -1;
+    } else if (!in.touchDown && (ms - pendingBackAt) > DOUBLE_TAP_MS) {
+      pendingBackAt = 0;
+      pendingBackSel = -1;
+      goToday();
+    }
+  }
 
   if (in.touchDown || in.touchBegan || in.aDown || in.bPressed) lastTouchMs = ms;
   // Left alone, every screen drifts back to Today (or active Do).
@@ -705,7 +739,7 @@ void loop() {
   // Fast while a finger is down, booting, or something breathes/animates; slow at rest.
   const bool booting = snap.state == NET_CONNECTING || snap.state == NET_NO_TIME ||
                        (!snap.fetchedMs && snap.state != NET_SETUP && snap.state != NET_PAIRING);
-  const bool busy = in.touchDown || in.aDown || ui.hold > 0 || ui.completedAt || booting || faceMoving(ui, ms) ||
+  const bool busy = in.touchDown || in.aDown || pendingBackAt || ui.hold > 0 || ui.completedAt || booting || faceMoving(ui, ms) ||
                     (ui.refreshAt && ms - ui.refreshAt < 1600) || snap.reviewN || snap.workingCount;
   // Render immediately when waking from idle so short spring pops never drop their first frames.
   const bool waking = busy && !wasBusy;
