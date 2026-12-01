@@ -594,8 +594,9 @@ static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, flo
   slotsMoving = false;
 }
 
-// Optional Solar 24-hour day track (r = 152.5..156.5 px): 12:00 top, 06:00 left,
-// 18:00 right, 00:00 bottom; shows quiet hours, calendar color blocks, and a white "now" needle.
+// Optional Solar 24-hour day track (r = 152.8..156.2 px): 12:00 top, 06:00 left,
+// 18:00 right, 00:00 bottom; shows 24h/6h/3h/1h clock breaks, proud calendar
+// color blocks (r = 151.3..157.7 px), and a crisp white "now" needle.
 static void drawDayRing(const Snapshot &s, uint32_t ms) {
   (void)ms;
   if (!px || !s.dayRing) return;
@@ -605,13 +606,15 @@ static void drawDayRing(const Snapshot &s, uint32_t ms) {
   localtime_r(&now, &lt);
   const float nowMin = (float)(lt.tm_hour * 60 + lt.tm_min) + (float)lt.tm_sec / 60.0f;
 
-  static const float R_IN = 152.5f, R_OUT = 156.5f;
+  static const float R_MID = 154.5f;
+  static const float TRACK_IN = 152.8f, TRACK_OUT = 156.2f;
+  static const float CAL_IN = 151.3f, CAL_OUT = 157.7f;
+  static const float CAL_HR = (CAL_OUT - CAL_IN) * 0.5f;
+  static const float CAL_CAP = 1.2f;
   static const uint16_t quietCol = rgb(0x1B, 0x1B, 0x1A);
   static const uint16_t dayCol = rgb(0x2B, 0x2A, 0x28);
   static const uint16_t elapsedQuietCol = rgb(0x25, 0x24, 0x22);
   static const uint16_t elapsedDayCol = rgb(0x45, 0x43, 0x40);
-  static const uint16_t tickCol = rgb(0x58, 0x55, 0x50);
-  static const float ticks[4] = {0.0f, 360.0f, 720.0f, 1080.0f};
   const float qFromMin = (float)s.quietFromH * 60.0f;
   const float qToMin = (float)s.quietToH * 60.0f;
   const bool checkQuiet = s.quietFromH != s.quietToH;
@@ -620,67 +623,103 @@ static void drawDayRing(const Snapshot &s, uint32_t ms) {
   for (uint32_t k = 0; k < pxCount; k++) {
     const RingPx &p = px[k];
     const float r = p.r16 / 16.0f;
-    if (r < R_IN - 2.5f || r > R_OUT + 2.5f) continue;
+    if (r < 149.0f || r > 160.5f) continue;
 
     const float turn = p.ang / 65536.0f;
     const float mPix = fmodf(turn * 1440.0f + 720.0f, 1440.0f);
     const float pxPerMin = (2.0f * (float)M_PI * r) / 1440.0f;
-    const float trackAl = fminf(1.0f, fmaxf(0.0f, fminf(r - R_IN, R_OUT - r) + 0.5f));
     const bool isQuiet = checkQuiet && (s.quietFromH > s.quietToH
                                             ? (mPix >= qFromMin || mPix < qToMin)
                                             : (mPix >= qFromMin && mPix < qToMin));
     const bool isElapsed = mPix < nowMin;
 
-    float tickAl = 0.0f;
-    const float radialOk = fminf(1.0f, fmaxf(0.0f, fminf(r - (R_IN - 2.0f), (R_OUT + 2.0f) - r) + 0.5f));
-    if (radialOk > 0.0f) {
-      for (uint8_t ti = 0; ti < 4; ti++) {
-        float dm = fabsf(mPix - ticks[ti]);
-        if (dm > 720.0f) dm = 1440.0f - dm;
-        const float widthOk = fminf(1.0f, fmaxf(0.0f, 0.8f - dm * pxPerMin));
-        const float al = radialOk < widthOk ? radialOk : widthOk;
-        if (al > tickAl) tickAl = al;
+    // 24h / 6h / 3h / 1h clock breaks & batons around the Solar dial.
+    const int nearestH = ((int)lroundf(mPix / 60.0f)) % 24;
+    float dmH = fabsf(mPix - (float)nearestH * 60.0f);
+    if (dmH > 720.0f) dmH = 1440.0f - dmH;
+    const float pxOff = dmH * pxPerMin;
+
+    float breakHalf = 0.0f, tickIn = R_MID, tickOut = R_MID, tickHalfW = 0.0f;
+    uint16_t tickCol = 0;
+    if (nearestH == 0) {
+      breakHalf = 4.0f;
+      tickIn = 150.2f; tickOut = 158.8f; tickHalfW = 0.75f;
+      tickCol = rgb(0x6E, 0x6B, 0x65);
+    } else if (nearestH == 6 || nearestH == 12 || nearestH == 18) {
+      breakHalf = 2.6f;
+      tickIn = 150.0f; tickOut = 159.0f; tickHalfW = 0.80f;
+      tickCol = (nearestH == 12) ? rgb(0x88, 0x85, 0x7E) : rgb(0x72, 0x6F, 0x69);
+    } else if (nearestH % 3 == 0) {
+      breakHalf = 1.5f;
+      tickIn = 151.3f; tickOut = 157.7f; tickHalfW = 0.65f;
+      tickCol = rgb(0x5A, 0x57, 0x52);
+    } else {
+      breakHalf = 0.9f;
+      tickIn = 152.2f; tickOut = 156.8f; tickHalfW = 0.55f;
+      tickCol = rgb(0x46, 0x44, 0x40);
+    }
+
+    const float trackBreak = fminf(1.0f, fmaxf(0.0f, (pxOff - (breakHalf - 0.8f)) / 0.8f));
+    const float trackAl = fminf(1.0f, fmaxf(0.0f, fminf(r - TRACK_IN, TRACK_OUT - r) + 0.5f)) * trackBreak;
+
+    const float tickR = fminf(1.0f, fmaxf(0.0f, fminf(r - tickIn, tickOut - r) + 0.5f));
+    const float tickW = fminf(1.0f, fmaxf(0.0f, tickHalfW + 0.5f - pxOff));
+    const float tickAl = tickR < tickW ? tickR : tickW;
+
+    // Calendar blocks (1.5 px proud on both inner and outer sides of the gray timeline).
+    float calAl = 0.0f;
+    uint16_t calCol = BLACK;
+    const float drCal = fabsf(r - R_MID);
+    if (drCal <= CAL_HR + 1.0f) {
+      for (uint8_t i = 0; i < s.dayBlockN; i++) {
+        const DayBlock &b = s.dayBlocks[i];
+        const float spanPx = (float)(b.endMin - b.startMin) * pxPerMin;
+        const float trim = fminf(0.40f, fmaxf(0.0f, (spanPx - 1.5f) * 0.2f));
+        const float dEdge = fminf(mPix - (float)b.startMin, (float)b.endMin - mPix) * pxPerMin - trim;
+        const float qR = drCal - (CAL_HR - CAL_CAP);
+        const float qS = CAL_CAP - dEdge;
+        const float sd = (qR > 0.0f && qS > 0.0f) ? (hypotf(qR, qS) - CAL_CAP) : ((qR > qS ? qR : qS) - CAL_CAP);
+        const float cov = fminf(1.0f, fmaxf(0.0f, 0.5f - sd));
+        if (cov <= 0.0f) continue;
+        float dim = 1.0f;
+        if (nowMin >= (float)b.endMin) dim = 0.38f;
+        else if (nowMin > (float)b.startMin && mPix < nowMin) dim = 0.42f;
+        const uint16_t bc = dim < 0.99f ? blend565(BLACK, b.color565, (uint8_t)lroundf(dim * 255.0f)) : b.color565;
+        if (cov > calAl) { calAl = cov; calCol = bc; }
       }
     }
 
-    if (tickAl > 0.0f && trackAl <= 0.0f) {
-      fb[p.idx] = blend565(fb[p.idx], tickCol, (uint8_t)lroundf(tickAl * 255.0f));
-      continue;
+    uint16_t dst = fb[p.idx];
+    if (trackAl > 0.0f) {
+      const uint16_t baseCol = isQuiet ? (isElapsed ? elapsedQuietCol : quietCol)
+                                       : (isElapsed ? elapsedDayCol : dayCol);
+      dst = blend565(dst, baseCol, (uint8_t)lroundf(trackAl * 255.0f));
     }
-    if (trackAl <= 0.0f) continue;
-
-    uint16_t col = isQuiet ? (isElapsed ? elapsedQuietCol : quietCol)
-                           : (isElapsed ? elapsedDayCol : dayCol);
-    if (tickAl > trackAl * 0.4f) {
-      col = blend565(col, tickCol, (uint8_t)lroundf(tickAl * 200.0f));
+    if (tickAl > 0.0f) {
+      // Minor 1h/3h marks sit behind calendar blocks; 6h/24h baton tips peek cleanly beyond CAL_IN..CAL_OUT.
+      const float tickKeep = (nearestH % 6 == 0)
+                                 ? (calAl > 0.0f && r >= CAL_IN && r <= CAL_OUT ? (1.0f - calAl) : 1.0f)
+                                 : (1.0f - calAl);
+      const float ta = tickAl * tickKeep;
+      if (ta > 0.0f) dst = blend565(dst, tickCol, (uint8_t)lroundf(ta * 255.0f));
     }
-
-    for (uint8_t i = 0; i < s.dayBlockN; i++) {
-      const DayBlock &b = s.dayBlocks[i];
-      const float dEdge = fminf(mPix - (float)b.startMin, (float)b.endMin - mPix) * pxPerMin;
-      const float cov = fminf(1.0f, fmaxf(0.0f, dEdge + 0.5f));
-      if (cov <= 0.0f) continue;
-      float dim = 1.0f;
-      if (nowMin >= (float)b.endMin) dim = 0.35f;
-      else if (nowMin > (float)b.startMin && mPix < nowMin) dim = 0.40f;
-      const uint16_t bc = dim < 0.99f ? blend565(BLACK, b.color565, (uint8_t)lroundf(dim * 255.0f)) : b.color565;
-      col = blend565(col, bc, (uint8_t)lroundf(cov * 255.0f));
+    if (calAl > 0.0f) {
+      dst = blend565(dst, calCol, (uint8_t)lroundf(calAl * 255.0f));
     }
-
-    fb[p.idx] = blend565(fb[p.idx], col, (uint8_t)lroundf(trackAl * 255.0f));
+    fb[p.idx] = dst;
   }
 
   const float nowTurn = fmodf(nowMin + 720.0f, 1440.0f) / 1440.0f;
   const float aNow = nowTurn * 2.0f * (float)M_PI;
   const float sa = sinf(aNow), ca = cosf(aNow);
-  const float ax = (float)CX + sa * 149.5f, ay = (float)CY - ca * 149.5f;
-  const float bx = (float)CX + sa * 159.5f, by = (float)CY - ca * 159.5f;
+  const float ax = (float)CX + sa * 148.8f, ay = (float)CY - ca * 148.8f;
+  const float bx = (float)CX + sa * 160.2f, by = (float)CY - ca * 160.2f;
   const int16_t x0 = (int16_t)fmaxf(0.0f, floorf(fminf(ax, bx) - 5.0f));
   const int16_t x1 = (int16_t)fminf((float)(SCR_W - 1), ceilf(fmaxf(ax, bx) + 5.0f));
   const int16_t y0 = (int16_t)fmaxf(0.0f, floorf(fminf(ay, by) - 5.0f));
   const int16_t y1 = (int16_t)fminf((float)(SCR_H - 1), ceilf(fmaxf(ay, by) + 5.0f));
   for (uint8_t pass = 0; pass < 2; pass++) {
-    const float rad = pass ? 1.1f : 2.6f;
+    const float rad = pass ? 1.15f : 2.6f;
     const uint16_t c = pass ? INK : BLACK;
     for (int16_t y = y0; y <= y1; y++) {
       uint16_t *row = fb + (uint32_t)y * SCR_W;
