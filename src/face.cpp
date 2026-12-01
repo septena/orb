@@ -544,9 +544,28 @@ static bool among(const char (*ids)[16], uint8_t n, const char *id) {
   return false;
 }
 
+static void ringOrder(const Snapshot &s, const UiState &ui, int16_t sel, uint32_t ms, uint8_t *order) {
+  for (uint8_t i = 0; i < s.count; i++) order[i] = i;
+  if (sel >= 0 || !faceGhosting(ui, ms) || !ui.pinId[0] || ui.pinIdx < 0 || ui.pinIdx >= s.count) return;
+  int16_t curIdx = -1;
+  for (uint8_t i = 0; i < s.count; i++) {
+    if (strcmp(s.tasks[i].id, ui.pinId) == 0) { curIdx = i; break; }
+  }
+  if (curIdx < 0 || curIdx == ui.pinIdx) return;
+  const uint8_t pinned = order[curIdx];
+  if (curIdx > ui.pinIdx) {
+    for (int16_t j = curIdx; j > ui.pinIdx; j--) order[j] = order[j - 1];
+  } else {
+    for (int16_t j = curIdx; j < ui.pinIdx; j++) order[j] = order[j + 1];
+  }
+  order[ui.pinIdx] = pinned;
+}
+
 static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, float progress, uint32_t ms,
                           int16_t highlight = -1, uint8_t hlAlpha = 0) {
   static SegStyle st[MAX_TASKS];
+  uint8_t order[MAX_TASKS];
+  ringOrder(s, ui, sel, ms, order);
   const bool growing = ui.growAt && ms - ui.growAt < GROW_MS;
   const bool filling = ui.fillAt && ms - ui.fillAt < FILL_MS;
   const float g = growing ? easeInOut((float)(ms - ui.growAt) / GROW_MS) : 1;
@@ -558,7 +577,7 @@ static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, flo
   };
   uint32_t sig = 0;
   for (uint8_t i = 0; i < s.count; i++) {
-    const OrbTask &t = s.tasks[i];
+    const OrbTask &t = s.tasks[order[i]];
     st[i] = styleOf(s, t);
     if (filling && t.done && among(ui.fillIds, ui.fillN, t.id)) {
       st[i].hollow = true;
@@ -566,13 +585,113 @@ static void drawTodayRing(const Snapshot &s, const UiState &ui, int16_t sel, flo
     }
     slotW[i] = growing && among(ui.growIds, ui.growN, t.id) ? g : 1;
     const uint8_t prev = (uint8_t)((i + s.count - 1) % s.count);
-    slotBreak[i] = s.count > 1 && strcmp(clusterKey(t), clusterKey(s.tasks[prev])) != 0;
+    slotBreak[i] = s.count > 1 && strcmp(clusterKey(t), clusterKey(s.tasks[order[prev]])) != 0;
     if (slotBreak[i]) sig ^= (1u << (i % 24));
   }
   breakSig = sig;
   slotsMoving = growing;
   drawRing(st, s.count, sel, progress, s.accent, ms, highlight, hlAlpha);
   slotsMoving = false;
+}
+
+// Optional Solar 24-hour day track (r = 152.5..156.5 px): 12:00 top, 06:00 left,
+// 18:00 right, 00:00 bottom; shows quiet hours, calendar color blocks, and a white "now" needle.
+static void drawDayRing(const Snapshot &s, uint32_t ms) {
+  (void)ms;
+  if (!px || !s.dayRing) return;
+  const time_t now = time(nullptr);
+  if (now < 1700000000) return;
+  struct tm lt;
+  localtime_r(&now, &lt);
+  const float nowMin = (float)(lt.tm_hour * 60 + lt.tm_min) + (float)lt.tm_sec / 60.0f;
+
+  static const float R_IN = 152.5f, R_OUT = 156.5f;
+  static const uint16_t quietCol = rgb(0x1B, 0x1B, 0x1A);
+  static const uint16_t dayCol = rgb(0x2B, 0x2A, 0x28);
+  static const uint16_t elapsedQuietCol = rgb(0x25, 0x24, 0x22);
+  static const uint16_t elapsedDayCol = rgb(0x45, 0x43, 0x40);
+  static const uint16_t tickCol = rgb(0x58, 0x55, 0x50);
+  static const float ticks[4] = {0.0f, 360.0f, 720.0f, 1080.0f};
+  const float qFromMin = (float)s.quietFromH * 60.0f;
+  const float qToMin = (float)s.quietToH * 60.0f;
+  const bool checkQuiet = s.quietFromH != s.quietToH;
+  uint16_t *fb = gfx->fb();
+
+  for (uint32_t k = 0; k < pxCount; k++) {
+    const RingPx &p = px[k];
+    const float r = p.r16 / 16.0f;
+    if (r < R_IN - 2.5f || r > R_OUT + 2.5f) continue;
+
+    const float turn = p.ang / 65536.0f;
+    const float mPix = fmodf(turn * 1440.0f + 720.0f, 1440.0f);
+    const float pxPerMin = (2.0f * (float)M_PI * r) / 1440.0f;
+    const float trackAl = fminf(1.0f, fmaxf(0.0f, fminf(r - R_IN, R_OUT - r) + 0.5f));
+    const bool isQuiet = checkQuiet && (s.quietFromH > s.quietToH
+                                            ? (mPix >= qFromMin || mPix < qToMin)
+                                            : (mPix >= qFromMin && mPix < qToMin));
+    const bool isElapsed = mPix < nowMin;
+
+    float tickAl = 0.0f;
+    const float radialOk = fminf(1.0f, fmaxf(0.0f, fminf(r - (R_IN - 2.0f), (R_OUT + 2.0f) - r) + 0.5f));
+    if (radialOk > 0.0f) {
+      for (uint8_t ti = 0; ti < 4; ti++) {
+        float dm = fabsf(mPix - ticks[ti]);
+        if (dm > 720.0f) dm = 1440.0f - dm;
+        const float widthOk = fminf(1.0f, fmaxf(0.0f, 0.8f - dm * pxPerMin));
+        const float al = radialOk < widthOk ? radialOk : widthOk;
+        if (al > tickAl) tickAl = al;
+      }
+    }
+
+    if (tickAl > 0.0f && trackAl <= 0.0f) {
+      fb[p.idx] = blend565(fb[p.idx], tickCol, (uint8_t)lroundf(tickAl * 255.0f));
+      continue;
+    }
+    if (trackAl <= 0.0f) continue;
+
+    uint16_t col = isQuiet ? (isElapsed ? elapsedQuietCol : quietCol)
+                           : (isElapsed ? elapsedDayCol : dayCol);
+    if (tickAl > trackAl * 0.4f) {
+      col = blend565(col, tickCol, (uint8_t)lroundf(tickAl * 200.0f));
+    }
+
+    for (uint8_t i = 0; i < s.dayBlockN; i++) {
+      const DayBlock &b = s.dayBlocks[i];
+      const float dEdge = fminf(mPix - (float)b.startMin, (float)b.endMin - mPix) * pxPerMin;
+      const float cov = fminf(1.0f, fmaxf(0.0f, dEdge + 0.5f));
+      if (cov <= 0.0f) continue;
+      float dim = 1.0f;
+      if (nowMin >= (float)b.endMin) dim = 0.35f;
+      else if (nowMin > (float)b.startMin && mPix < nowMin) dim = 0.40f;
+      const uint16_t bc = dim < 0.99f ? blend565(BLACK, b.color565, (uint8_t)lroundf(dim * 255.0f)) : b.color565;
+      col = blend565(col, bc, (uint8_t)lroundf(cov * 255.0f));
+    }
+
+    fb[p.idx] = blend565(fb[p.idx], col, (uint8_t)lroundf(trackAl * 255.0f));
+  }
+
+  const float nowTurn = fmodf(nowMin + 720.0f, 1440.0f) / 1440.0f;
+  const float aNow = nowTurn * 2.0f * (float)M_PI;
+  const float sa = sinf(aNow), ca = cosf(aNow);
+  const float ax = (float)CX + sa * 149.5f, ay = (float)CY - ca * 149.5f;
+  const float bx = (float)CX + sa * 159.5f, by = (float)CY - ca * 159.5f;
+  const int16_t x0 = (int16_t)fmaxf(0.0f, floorf(fminf(ax, bx) - 5.0f));
+  const int16_t x1 = (int16_t)fminf((float)(SCR_W - 1), ceilf(fmaxf(ax, bx) + 5.0f));
+  const int16_t y0 = (int16_t)fmaxf(0.0f, floorf(fminf(ay, by) - 5.0f));
+  const int16_t y1 = (int16_t)fminf((float)(SCR_H - 1), ceilf(fmaxf(ay, by) + 5.0f));
+  for (uint8_t pass = 0; pass < 2; pass++) {
+    const float rad = pass ? 1.1f : 2.6f;
+    const uint16_t c = pass ? INK : BLACK;
+    for (int16_t y = y0; y <= y1; y++) {
+      uint16_t *row = fb + (uint32_t)y * SCR_W;
+      for (int16_t x = x0; x <= x1; x++) {
+        const float d = distSeg(x + 0.5f, y + 0.5f, ax, ay, bx, by);
+        const float al = fminf(1.0f, fmaxf(0.0f, rad + 0.5f - d));
+        if (al <= 0.0f) continue;
+        row[x] = blend565(row[x], c, (uint8_t)lroundf(al * 255.0f));
+      }
+    }
+  }
 }
 
 // Inner-cavity radial wave: sweeps cleanly inside the center glass (34 -> 177 px)
@@ -826,6 +945,8 @@ static bool stamping(const UiState &ui, uint32_t ms) {
 
 static void drawStampPulse(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (!stamping(ui, ms)) return;
+  uint8_t order[MAX_TASKS];
+  ringOrder(s, ui, -1, ms, order);
   const float p = fminf(1.0f, (float)(ms - ui.fillAt) / (float)(STAMP_MS));
   float a0[MAX_TASKS], a1[MAX_TASKS];
   layout(s.count, a0, a1);
@@ -836,7 +957,7 @@ static void drawStampPulse(const Snapshot &s, const UiState &ui, uint32_t ms) {
   const uint16_t col = blend565(s.accent, INK, (uint8_t)((1 - out) * 140));
   for (uint8_t g = 0; g < ui.fillN; g++)
     for (uint8_t i = 0; i < s.count; i++) {
-      if (strcmp(s.tasks[i].id, ui.fillIds[g]) != 0) continue;
+      if (strcmp(s.tasks[order[i]].id, ui.fillIds[g]) != 0) continue;
       const float t = (a0[i] + a1[i]) / 2 * 2 * (float)M_PI;
       const float mx = CX + sinf(t) * MARK_R, my = CY - cosf(t) * MARK_R;
       const int16_t reach = (int16_t)(rad + 4);
@@ -882,14 +1003,17 @@ static float springPop(uint32_t el, float fromScale, float peakScale) {
   return peakScale + (1.0f - peakScale) * easeInOut((p - 0.55f) / 0.45f);
 }
 
-// Smooth opacity envelope for a GHOST_MS witness moment: quick fade-in, steady
+static const uint32_t WITNESS_BODY_MS = GHOST_MS - WITNESS_LEAD_MS;
+
+// Smooth opacity envelope for Beat 2 of a witness moment: quick fade-in, steady
 // hold (4.5 s), and MOTION_FADE_OUT_MS (350 ms) exhale at the end.
 static float momentAlpha(uint32_t startMs, uint32_t ms) {
+  if (ms < startMs) return 0;
   const uint32_t el = ms - startMs;
-  if (el >= GHOST_MS) return 0;
+  if (el >= WITNESS_BODY_MS) return 0;
   float a = 1.0f;
   if (el < 120) a = (float)el / 120.0f;
-  const uint32_t fadeStart = GHOST_MS > MOTION_FADE_OUT_MS ? GHOST_MS - MOTION_FADE_OUT_MS : 0;
+  const uint32_t fadeStart = WITNESS_BODY_MS > MOTION_FADE_OUT_MS ? WITNESS_BODY_MS - MOTION_FADE_OUT_MS : 0;
   if (el > fadeStart) a *= 1.0f - (float)(el - fadeStart) / (float)MOTION_FADE_OUT_MS;
   return fminf(1.0f, fmaxf(0.0f, a));
 }
@@ -1221,37 +1345,66 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
     return;
   }
 
-  // Ambient whisper check (only when idle on daytime Today without witness moments).
-  const bool witnessActive = faceGhosting(ui, ms) || faceLettingGo(ui, ms) || faceAdding(ui, ms);
+  // Ambient whisper & 3-beat witness choreography on Today home.
+  const bool ghosting = faceGhosting(ui, ms);
+  const bool lettingGo = faceLettingGo(ui, ms);
+  const bool adding = faceAdding(ui, ms);
+  const bool witnessActive = ghosting || lettingGo || adding;
+  const uint32_t wAt = ghosting ? ui.ghostAt : lettingGo ? ui.letGoAt : adding ? ui.addAt : 0;
+  const uint32_t wEl = witnessActive && ms >= wAt ? (ms - wAt) : 0;
+  const bool witnessBody = witnessActive && wEl >= WITNESS_LEAD_MS;
+
   const int16_t whisperIdx = (!witnessActive && !isEvening(s)) ? faceWhisperIndex(s, ui) : -1;
   float homeKeep = 1.0f, whisperKeep = 0.0f, ringHl = 0.0f;
   if (whisperIdx >= 0) whisperEnvelope(ui, ms, &homeKeep, &whisperKeep, &ringHl);
-
-  drawTodayRing(s, ui, -1, -1, ms, whisperIdx, (uint8_t)(ringHl * 255.0f));
-  drawStampPulse(s, ui, ms);
-
-  if (faceGhosting(ui, ms)) {
-    drawRadialWave(ui.ghostAt, ms, s.accent, false);
-    drawRadialHoldArc(ui.ghostAt, GHOST_MS, ms, s.accent, false);
-    drawWitnessMoment(ui.ghostAt, ms, WITNESS_DONE, s.accent, "DONE", ui.ghostTitle, ui.ghostN);
-    return;
+  else if (witnessActive && !witnessBody) {
+    // Beat 1: keep old count solid while ring tile fills + stamps + spotlights, then fade cleanly.
+    homeKeep = wEl < 220 ? 1.0f : fmaxf(0.0f, 1.0f - easeInOut((float)(wEl - 220) / (float)(WITNESS_LEAD_MS - 220)));
   }
-  if (faceLettingGo(ui, ms)) {
-    drawRadialWave(ui.letGoAt, ms, MUTED, true);
-    drawRadialHoldArc(ui.letGoAt, GHOST_MS, ms, MUTED, true);
-    drawWitnessMoment(ui.letGoAt, ms, WITNESS_LET_GO, MUTED, "LET GO", ui.letGoTitle, ui.letGoN);
-    return;
-  }
-  if (faceAdding(ui, ms)) {
-    char label[48] = "ADDED";
-    if (ui.addWho[0]) {
-      char who[28];
-      upper(ui.addWho, who, sizeof(who));
-      snprintf(label, sizeof(label), "ADDED BY %s", who);
+
+  int16_t ringHighlight = whisperIdx;
+  uint8_t ringHighlightAlpha = (uint8_t)(ringHl * 255.0f);
+  if (witnessActive && ui.spotlightId[0]) {
+    uint8_t order[MAX_TASKS];
+    ringOrder(s, ui, -1, ms, order);
+    int16_t spotIdx = -1;
+    for (uint8_t i = 0; i < s.count; i++) {
+      if (strcmp(s.tasks[order[i]].id, ui.spotlightId) == 0) { spotIdx = i; break; }
     }
-    drawRadialWave(ui.addAt, ms, s.accent, false);
-    drawRadialHoldArc(ui.addAt, GHOST_MS, ms, s.accent, false);
-    drawWitnessMoment(ui.addAt, ms, WITNESS_ADDED, s.accent, label, ui.addTitle, ui.addN);
+    if (spotIdx >= 0) {
+      float env = wEl < 120 ? (float)wEl / 120.0f : 1.0f;
+      const uint32_t fadeStart = GHOST_MS > MOTION_FADE_OUT_MS ? GHOST_MS - MOTION_FADE_OUT_MS : 0;
+      if (wEl > fadeStart) env *= fmaxf(0.0f, 1.0f - (float)(wEl - fadeStart) / (float)MOTION_FADE_OUT_MS);
+      ringHighlight = spotIdx;
+      ringHighlightAlpha = (uint8_t)lroundf(fminf(1.0f, fmaxf(0.0f, env)) * 140.0f);
+    }
+  }
+
+  drawTodayRing(s, ui, -1, -1, ms, ringHighlight, ringHighlightAlpha);
+  drawStampPulse(s, ui, ms);
+  if (s.dayRing && !witnessBody && ui.hold <= 0) drawDayRing(s, ms);
+
+  if (witnessBody) {
+    const uint32_t beat2At = wAt + WITNESS_LEAD_MS;
+    if (ghosting) {
+      drawRadialWave(beat2At, ms, s.accent, false);
+      drawRadialHoldArc(beat2At, WITNESS_BODY_MS, ms, s.accent, false);
+      drawWitnessMoment(beat2At, ms, WITNESS_DONE, s.accent, "DONE", ui.ghostTitle, ui.ghostN);
+    } else if (lettingGo) {
+      drawRadialWave(beat2At, ms, MUTED, true);
+      drawRadialHoldArc(beat2At, WITNESS_BODY_MS, ms, MUTED, true);
+      drawWitnessMoment(beat2At, ms, WITNESS_LET_GO, MUTED, "LET GO", ui.letGoTitle, ui.letGoN);
+    } else {
+      char label[48] = "ADDED";
+      if (ui.addWho[0]) {
+        char who[28];
+        upper(ui.addWho, who, sizeof(who));
+        snprintf(label, sizeof(label), "ADDED BY %s", who);
+      }
+      drawRadialWave(beat2At, ms, s.accent, false);
+      drawRadialHoldArc(beat2At, WITNESS_BODY_MS, ms, s.accent, false);
+      drawWitnessMoment(beat2At, ms, WITNESS_ADDED, s.accent, label, ui.addTitle, ui.addN);
+    }
     return;
   }
 
@@ -1281,8 +1434,14 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
 
   const uint16_t serverTotal = (uint16_t)s.openTotal + (uint16_t)s.doneTodayCount;
   const bool ringCapped = s.doneKnown && serverTotal > s.count && s.count >= MAX_TASKS;
-  const uint16_t openShown = ringCapped ? s.openTotal : open;
-  const uint16_t totalShown = ringCapped ? serverTotal : s.count;
+  const uint16_t liveOpen = ringCapped ? s.openTotal : open;
+  const uint16_t liveTotal = ringCapped ? serverTotal : s.count;
+  const bool keepPrev = ui.holdOldCount && ui.prevOpenCount >= 0;
+  const bool steppingCount = !keepPrev && ui.countStepAt && ms >= ui.countStepAt &&
+                             (ms - ui.countStepAt) < COUNT_STEP_MS && ui.prevOpenCount >= 0 &&
+                             ui.prevOpenCount != (int16_t)liveOpen;
+  const uint16_t openShown = keepPrev ? (uint16_t)ui.prevOpenCount : liveOpen;
+  const uint16_t totalShown = keepPrev && ui.prevTotalCount >= 0 ? (uint16_t)ui.prevTotalCount : liveTotal;
 
   // Ambient Whisper: calm periodic surfacing of one curated open Today task.
   if (whisperIdx >= 0 && whisperKeep > 0.01f && open > 0) {
@@ -1354,7 +1513,7 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   }
 
   // Day-cleared face: settled summary of what moved (never "0 done"), plus any waiting notice below.
-  if (!s.count || !open) {
+  if (!s.count || (!openShown && !steppingCount)) {
     txtCenter(inter_title, "Today is clear", CX, CY - 6, s.accent);
     char moved[48] = "";
     if (s.doneTodayCount && s.letGoTodayCount)
@@ -1381,6 +1540,35 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
     }
     txtCenter(inter_big, num, CX, CY - 2, blend565(BLACK, s.accent, ha));
     txtCenter(inter_body, sub, CX, CY + 32, blend565(BLACK, INK, ha));
+  } else if (steppingCount) {
+    // Beat 3: smooth hand-off from pre-event count to new count with subtle accent glint.
+    const float cp = (float)(ms - ui.countStepAt) / (float)COUNT_STEP_MS;
+    if (cp < 0.35f) {
+      const uint8_t oa = (uint8_t)lroundf((1.0f - easeInOut(cp / 0.35f)) * (float)ha);
+      if (oa > 6) {
+        snprintf(num, sizeof(num), "%u", (uint16_t)ui.prevOpenCount);
+        const uint16_t prevTot = ui.prevTotalCount >= 0 ? (uint16_t)ui.prevTotalCount : totalShown;
+        if (s.doneKnown) snprintf(sub, sizeof(sub), "of %u", prevTot);
+        else strlcpy(sub, "left", sizeof(sub));
+        txtCenter(inter_big, num, CX, CY - 2, blend565(BLACK, INK, oa));
+        txtCenter(inter_title, sub, CX, CY + 36, blend565(BLACK, INK, oa));
+      }
+    } else {
+      const float inP = easeInOut((cp - 0.35f) / 0.65f);
+      const uint8_t na = (uint8_t)lroundf(inP * (float)ha);
+      const uint16_t glint = blend565(INK, s.accent, (uint8_t)lroundf((1.0f - inP) * 150.0f));
+      if (liveOpen > 0) {
+        if (na > 6) {
+          snprintf(num, sizeof(num), "%u", liveOpen);
+          if (s.doneKnown) snprintf(sub, sizeof(sub), "of %u", liveTotal);
+          else strlcpy(sub, "left", sizeof(sub));
+          txtCenter(inter_big, num, CX, CY - 2, blend565(BLACK, glint, na));
+          txtCenter(inter_title, sub, CX, CY + 36, blend565(BLACK, INK, na));
+        }
+      } else if (na > 6) {
+        txtCenter(inter_title, "Today is clear", CX, CY - 6, blend565(BLACK, s.accent, na));
+      }
+    }
   } else {
     snprintf(num, sizeof(num), "%u", openShown);
     if (s.doneKnown) snprintf(sub, sizeof(sub), "of %u", totalShown);
@@ -1991,6 +2179,7 @@ static void drawBoot(const char *status, const char *foot, uint16_t accent, uint
 
 bool faceMoving(const UiState &ui, uint32_t ms) {
   return faceCelebrating(ui, ms) || faceGhosting(ui, ms) || faceLettingGo(ui, ms) || faceAdding(ui, ms) ||
+         (ui.countStepAt && ms >= ui.countStepAt && ms - ui.countStepAt < COUNT_STEP_MS) ||
          whisperFading(ui, ms) || faceCard(ui) || (ui.doPulseAt && ms - ui.doPulseAt < 1150) ||
          (ui.growAt && ms - ui.growAt < GROW_MS + 100) || (ui.fillAt && ms - ui.fillAt < FILL_MS + 100) ||
          stamping(ui, ms);

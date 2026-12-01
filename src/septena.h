@@ -103,6 +103,14 @@ struct WeekDay {
   char titles[MAX_WEEK_TITLES][72];
 };
 
+// Privacy-safe timed calendar span for the optional solar 24h day ring.
+static const uint8_t MAX_DAY_BLOCKS = 32;
+struct DayBlock {
+  uint16_t startMin;
+  uint16_t endMin;
+  uint16_t color565;
+};
+
 struct Snapshot {
   NetState state = NET_CONNECTING;
   OrbTask tasks[MAX_TASKS];
@@ -129,6 +137,9 @@ struct Snapshot {
   uint8_t dailyReviewM = 0;
   uint8_t quietFromH = 23;
   uint8_t quietToH = 7;
+  bool dayRing = false;
+  uint8_t dayBlockN = 0;
+  DayBlock dayBlocks[MAX_DAY_BLOCKS] = {};
   uint16_t accent = 0x3BFA;   // the key color (dark variant), RGB565; OLED-tuned Colorful (#3B7FD6) until known
   uint32_t revision = 0;
   uint32_t fetchedMs = 0;     // millis() of the last good fetch, 0 = never

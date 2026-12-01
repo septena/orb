@@ -543,6 +543,13 @@ static void fillTodayItem(OrbTask &t, JsonObject o) {
   t.review = o["review"] | false;
 }
 
+static uint16_t parseHex565(const char *hex, uint16_t fallback) {
+  if (!hex || strlen(hex) != 7 || hex[0] != '#') return fallback;
+  const uint32_t v = strtoul(hex + 1, nullptr, 16);
+  const uint8_t r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
+  return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
 // Group open tasks first in exact Today order (Inbox then Areas), followed by done-today tasks at the end.
 static uint8_t mergeSlots(char (*slotIds)[16], uint8_t &slotCount, uint8_t max,
                           const OrbTask *done, uint8_t doneN,
@@ -644,12 +651,8 @@ static bool fetchSnapshot() {
   // down to a calmer OLED blue (#3B7FD6) on pure-black AMOLED.
   const char *accent = acct["accent"]["dark"] | "";
   if (strcmp(acct["accent"]["id"] | "", "colorful") == 0) accent = BRAND_ACCENT;
-  uint16_t accent565 = board.accent;
-  if (strlen(accent) == 7 && accent[0] == '#') {
-    const uint32_t v = strtoul(accent + 1, nullptr, 16);
-    const uint8_t r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
-    accent565 = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
-  }
+  const uint16_t accent565 = parseHex565(accent, board.accent);
+  const bool dayRing = acct["dayRing"] | false;
 
   // Split server todayItems into open and done arrays for stable advent-calendar slotting.
   static OrbTask *open = psTasks();
@@ -854,6 +857,20 @@ static bool fetchSnapshot() {
   board.dailyReviewM = drM;
   board.quietFromH = qFrom;
   board.quietToH = qTo;
+  board.dayRing = dayRing;
+  board.dayBlockN = 0;
+  if (dayRing && doc["dayBlocks"].is<JsonArray>()) {
+    for (JsonObject b : doc["dayBlocks"].as<JsonArray>()) {
+      if (board.dayBlockN >= MAX_DAY_BLOCKS) break;
+      const uint16_t sMin = b["startMin"] | 0;
+      const uint16_t eMin = b["endMin"] | 0;
+      if (eMin <= sMin || sMin >= 1440) continue;
+      DayBlock &db = board.dayBlocks[board.dayBlockN++];
+      db.startMin = sMin;
+      db.endMin = eMin > 1440 ? 1440 : eMin;
+      db.color565 = parseHex565(b["color"] | "#0A84FF", accent565);
+    }
+  }
   board.revision = rev;
   strlcpy(board.today, day, sizeof(board.today));
   board.fetchedMs = millis();

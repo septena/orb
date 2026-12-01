@@ -416,42 +416,46 @@ int main(int argc, char **argv) {
     renderShot(outDir, "task.png", s, ui, baseMs + 4000);
   }
 
-  // 6. Witness interruption: Done (canonical rounded-square checkbox + outward radial wave + hold arc)
+  // 6. Witness interruption: Done (Beat 2 after Beat 1 fill/stamp/spotlight lead)
   {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 15);
     Snapshot s = makeBaseSnapshot();
     s.tasks[3].done = true;
     UiState ui = {};
     const uint32_t t = baseMs + 5000;
-    ui.ghostAt = t - 360;
+    ui.ghostAt = t - (WITNESS_LEAD_MS + 360);
     ui.ghostN = 1;
     strlcpy(ui.ghostTitle, "Draft release notes for 2.4", sizeof(ui.ghostTitle));
-    ui.fillAt = t - 360;
+    ui.fillAt = t - (WITNESS_LEAD_MS + 360);
     ui.fillN = 1;
     strlcpy(ui.fillIds[0], "t04", sizeof(ui.fillIds[0]));
+    strlcpy(ui.pinId, "t04", sizeof(ui.pinId));
+    ui.pinIdx = 3;
+    strlcpy(ui.spotlightId, "t04", sizeof(ui.spotlightId));
     renderShot(outDir, "witness-done.png", s, ui, t);
   }
 
-  // 7. Witness interruption: Added (hollow rounded-square + plus + outward radial wave + hold arc)
+  // 7. Witness interruption: Added (Beat 2: hollow rounded-square + plus + outward radial wave + hold arc)
   if (!featuredOnly) {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 22);
     Snapshot s = makeBaseSnapshot();
     UiState ui = {};
     const uint32_t t = baseMs + 6000;
-    ui.addAt = t - 380;
+    ui.addAt = t - (WITNESS_LEAD_MS + 380);
     ui.addN = 1;
     strlcpy(ui.addWho, "Claude", sizeof(ui.addWho));
     strlcpy(ui.addTitle, "Verify companion ETag cache", sizeof(ui.addTitle));
+    strlcpy(ui.spotlightId, "t01", sizeof(ui.spotlightId));
     renderShot(outDir, "witness-added.png", s, ui, t);
   }
 
-  // 8. Witness interruption: Let go (muted checkbox + dash + inward radial wave + CCW hold arc)
+  // 8. Witness interruption: Let go (Beat 2: muted checkbox + dash + inward radial wave + CCW hold arc)
   if (!featuredOnly) {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 30);
     Snapshot s = makeBaseSnapshot();
     UiState ui = {};
     const uint32_t t = baseMs + 7000;
-    ui.letGoAt = t - 340;
+    ui.letGoAt = t - (WITNESS_LEAD_MS + 340);
     ui.letGoN = 1;
     strlcpy(ui.letGoTitle, "Compare alternate bezel vendors", sizeof(ui.letGoTitle));
     renderShot(outDir, "witness-letgo.png", s, ui, t);
@@ -555,6 +559,24 @@ int main(int argc, char **argv) {
     strlcpy(ui.whisperId, "t03", sizeof(ui.whisperId));
     ui.whisperAt = t - 4000;  // steady dwell after smooth cross-fade
     renderShot(outDir, "whisper.png", s, ui, t);
+  }
+
+  // 16. Solar 24-hour day ring (optional synced calendar strip)
+  {
+    auto col565 = [](uint8_t r, uint8_t g, uint8_t b) -> uint16_t {
+      return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+    };
+    simNowEpoch = makeUtcEpoch(2026, 11, 30, 11, 22);
+    Snapshot s = makeBaseSnapshot();
+    s.dayRing = true;
+    s.dayBlocks[0] = {9 * 60, 10 * 60, simAccent565};
+    s.dayBlocks[1] = {10 * 60 + 30, 12 * 60, col565(0x34, 0xC7, 0x59)};
+    s.dayBlocks[2] = {13 * 60 + 30, 15 * 60, col565(0xFF, 0x9F, 0x0A)};
+    s.dayBlocks[3] = {16 * 60, 17 * 60, col565(0xBF, 0x5A, 0xF2)};
+    s.dayBlocks[4] = {19 * 60, 20 * 60 + 15, col565(0x34, 0xC7, 0x59)};
+    s.dayBlockN = 5;
+    UiState ui = {};
+    renderShot(outDir, "day-ring.png", s, ui, baseMs + 15000);
   }
 
   return 0;

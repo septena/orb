@@ -52,6 +52,14 @@ struct UiState {
   // task on an idle daytime Today face (no radial wave, no ring dimming).
   char whisperId[16] = "";
   uint32_t whisperAt = 0;
+  // 3-beat witness choreography: preserve pre-event count through Beat 1/2, step on exit.
+  int16_t prevOpenCount = -1;
+  int16_t prevTotalCount = -1;
+  bool holdOldCount = false;
+  uint32_t countStepAt = 0;
+  char pinId[16] = "";
+  int16_t pinIdx = -1;
+  char spotlightId[16] = "";
 };
 
 void faceBegin();
@@ -69,9 +77,13 @@ int8_t faceChoiceAt(const ReviewItem &r, int16_t x, int16_t y);
 uint8_t faceChoiceCount(const ReviewItem &r);
 // The choice row on the active Do menu (0 = Stop for now, 1 = Keep going), or -1.
 int8_t faceDoMenuAt(int16_t x, int16_t y);
-// How long a witness moment shows on the orb: 1.5x the app's settle window
-// (4.5 s = MOTION_SETTLE_DELAY_MS * 3 / 2) so a glance across the desk catches it.
-static const uint32_t GHOST_MS = (MOTION_SETTLE_DELAY_MS * 3) / 2;
+// Beat 1: ring fill + stamp + spotlight while keeping the old home count.
+static const uint32_t WITNESS_LEAD_MS = 420;
+// Beat 3: home count step transition after the witness moment exits.
+static const uint32_t COUNT_STEP_MS = 380;
+// How long a witness moment shows on the orb: Beat 1 lead + 1.5x the app's
+// settle window (4.5 s = MOTION_SETTLE_DELAY_MS * 3 / 2).
+static const uint32_t GHOST_MS = WITNESS_LEAD_MS + (MOTION_SETTLE_DELAY_MS * 3) / 2;
 // How long the stamp ring plays on a slot that just filled.
 static const uint32_t STAMP_MS = MOTION_PULSE_RING_MS + 160;
 static const uint32_t WHISPER_SHOW_MS = 25000;   // calm 25 s dwell

@@ -184,12 +184,33 @@ static void holdDone(uint32_t ms) {
   ui.pick = -1;
   ui.hold = 0;
   if (faceCard(ui)) ui.cardDoneAt = ms ? ms : 1;
-  else if (ui.view == VIEW_TODAY) ui.completedAt = ms;
+  else if (ui.view == VIEW_TODAY) {
+    uint8_t openNow = 0;
+    for (uint8_t i = 0; i < snap.count; i++) if (!snap.tasks[i].done) openNow++;
+    const uint16_t srvTotal = (uint16_t)snap.openTotal + (uint16_t)snap.doneTodayCount;
+    const bool capped = snap.doneKnown && srvTotal > snap.count && snap.count >= MAX_TASKS;
+    ui.prevOpenCount = (int16_t)(capped ? snap.openTotal : openNow);
+    ui.prevTotalCount = (int16_t)(capped ? srvTotal : snap.count);
+    ui.holdOldCount = true;
+    ui.countStepAt = 0;
+    ui.completedAt = ms ? ms : 1;
+  }
+}
+
+static void clearWitnessChoreography() {
+  ui.holdOldCount = false;
+  ui.prevOpenCount = -1;
+  ui.prevTotalCount = -1;
+  ui.countStepAt = 0;
+  ui.pinId[0] = 0;
+  ui.pinIdx = -1;
+  ui.spotlightId[0] = 0;
 }
 
 static void goToday() {
   endCard();
   endWhisper();
+  clearWitnessChoreography();
   ui.view = VIEW_TODAY;
   ui.sel = -1;
   ui.doMenu = false;
@@ -201,6 +222,7 @@ static void goToday() {
 
 static void select(int16_t i) {
   if (i < 0 || i >= ringCount()) return;
+  clearWitnessChoreography();
   if (selection() != i) ui.pick = -1;
   selection() = i;
   ui.doMenu = false;
@@ -221,6 +243,9 @@ static void reviewKey(char *out, size_t cap) {
   strlcpy(out, snap.review[ui.reviewSel].eventKey, cap);
 }
 
+static int16_t pendingOldOpen = -1, pendingOldTotal = -1;
+static char pendingAddId[16] = "";
+
 static void takeSnapshot() {
   char keyBefore[64];
   reviewKey(keyBefore, sizeof(keyBefore));
@@ -236,11 +261,17 @@ static void takeSnapshot() {
   const bool hadToday = snap.fetchedMs != 0;
   strlcpy(prevDay, snap.today, sizeof(prevDay));
   prevN = 0;
+  uint8_t prevOpenLocal = 0;
   if (hadToday)
     for (uint8_t i = 0; i < snap.count; i++, prevN++) {
       strlcpy(prevIds[prevN], snap.tasks[i].id, 16);
       prevDone[prevN] = snap.tasks[i].done;
+      if (!snap.tasks[i].done) prevOpenLocal++;
     }
+  const uint16_t prevServerTotal = (uint16_t)snap.openTotal + (uint16_t)snap.doneTodayCount;
+  const bool prevCapped = snap.doneKnown && prevServerTotal > prevN && prevN >= MAX_TASKS;
+  const int16_t oldOpen = hadToday ? (int16_t)(prevCapped ? snap.openTotal : prevOpenLocal) : -1;
+  const int16_t oldTotal = hadToday ? (int16_t)(prevCapped ? prevServerTotal : prevN) : -1;
 
   if (!netSnapshot(&snap, snapSeq)) return;
   snapSeq = snap.seq;
@@ -249,25 +280,33 @@ static void takeSnapshot() {
 
   const uint32_t now = millis() ? millis() : 1;
   uint8_t ghosts = 0, fills = 0, grows = 0;
+  int16_t firstPinIdx = -1;
+  char firstGhostId[16] = "";
   if (hadToday && strcmp(prevDay, snap.today) == 0)
     for (uint8_t i = 0; i < snap.count; i++) {
       const OrbTask &t = snap.tasks[i];
       int16_t was = -1;
       for (uint8_t k = 0; k < prevN; k++) if (strcmp(prevIds[k], t.id) == 0) { was = k; break; }
       if (was < 0) {
-        if (!t.done && grows < 6) strlcpy(ui.growIds[grows++], t.id, 16);
-        continue;
-      }
-      if (!t.done) {
+        if (!t.done) {
+          if (grows < 6) strlcpy(ui.growIds[grows++], t.id, 16);
+          continue;
+        }
+      } else if (!t.done) {
         if (prevDone[was]) {
           for (uint8_t k = 0; k < 8; k++) if (strcmp(localDone[k], t.id) == 0) localDone[k][0] = 0;
         }
         continue;
+      } else if (prevDone[was]) {
+        continue;
       }
-      if (prevDone[was]) continue;
       if (fills < 6) strlcpy(ui.fillIds[fills++], t.id, 16);
       if (isLocalDone(t.id)) continue;
-      if (!ghosts) strlcpy(ui.ghostTitle, t.title, sizeof(ui.ghostTitle));
+      if (!ghosts) {
+        strlcpy(ui.ghostTitle, t.title, sizeof(ui.ghostTitle));
+        strlcpy(firstGhostId, t.id, sizeof(firstGhostId));
+        firstPinIdx = was;
+      }
       if (ghosts < 6) strlcpy(ui.ghostIds[ghosts++], t.id, 16);
     }
   // During a Do, nothing that is added, let go, or done shows a card (DO_SPEC §7.1).
@@ -277,6 +316,20 @@ static void takeSnapshot() {
     if (ghosts) {
       ui.ghostN = ghosts;
       ui.ghostAt = now;
+      if (oldOpen >= 0 && !ui.holdOldCount && ui.view == VIEW_TODAY && ui.sel < 0) {
+        ui.prevOpenCount = oldOpen;
+        ui.prevTotalCount = oldTotal;
+        ui.holdOldCount = true;
+        ui.countStepAt = 0;
+      }
+      if (firstPinIdx >= 0) {
+        strlcpy(ui.pinId, firstGhostId, sizeof(ui.pinId));
+        ui.pinIdx = firstPinIdx;
+      } else {
+        ui.pinId[0] = 0;
+        ui.pinIdx = -1;
+      }
+      strlcpy(ui.spotlightId, firstGhostId, sizeof(ui.spotlightId));
       Serial.printf("done elsewhere: %s%s\n", ui.ghostTitle, ghosts > 1 ? " and more" : "");
     }
   }
@@ -288,11 +341,19 @@ static void takeSnapshot() {
   }
   if (snap.letGoNew.seq != letGoSeen) {
     letGoSeen = snap.letGoNew.seq;
-    if (!snap.doing.active) letGoWaiting = now;
+    if (!snap.doing.active) {
+      letGoWaiting = now;
+      if (oldOpen >= 0) { pendingOldOpen = oldOpen; pendingOldTotal = oldTotal; }
+    }
   }
   if (snap.addedNew.seq != addedSeen) {
     addedSeen = snap.addedNew.seq;
-    if (!snap.doing.active) addedWaiting = now;
+    if (!snap.doing.active) {
+      addedWaiting = now;
+      if (oldOpen >= 0) { pendingOldOpen = oldOpen; pendingOldTotal = oldTotal; }
+      if (grows) strlcpy(pendingAddId, ui.growIds[0], sizeof(pendingAddId));
+      else pendingAddId[0] = 0;
+    }
   }
 
   // Day-cleared burst: plays once per day when the last open Today task
@@ -375,13 +436,13 @@ static void showArrivals(uint32_t ms, bool touching, bool night) {
   }
   if (letGoWaiting && ms - letGoWaiting > EVENT_STALE_MS) letGoWaiting = 0;
   if (addedWaiting && ms - addedWaiting > EVENT_STALE_MS) addedWaiting = 0;
-  const bool idle = (snap.state == NET_READY || snap.state == NET_OFFLINE) && ui.view == VIEW_TODAY &&
-                    ui.sel < 0 && !touching && ms - lastTouchMs > IDLE_MS &&
-                    !faceGhosting(ui, ms) && !faceLettingGo(ui, ms) && !faceAdding(ui, ms) &&
-                    !faceCelebrating(ui, ms);
-  if (!idle) return;
+  const bool homeIdle = (snap.state == NET_READY || snap.state == NET_OFFLINE) && ui.view == VIEW_TODAY &&
+                        ui.sel < 0 && !touching &&
+                        !faceGhosting(ui, ms) && !faceLettingGo(ui, ms) && !faceAdding(ui, ms) &&
+                        !faceCelebrating(ui, ms);
+  if (!homeIdle) return;
 
-  if (reviewWaiting) {
+  if (reviewWaiting && ms - lastTouchMs > IDLE_MS) {
     strlcpy(ui.cardId, snap.reviewNew.id, sizeof(ui.cardId));
     ui.cardN = reviewWaiting;
     reviewWaiting = 0;
@@ -396,6 +457,18 @@ static void showArrivals(uint32_t ms, bool touching, bool night) {
     strlcpy(ui.letGoTitle, snap.letGoNew.title, sizeof(ui.letGoTitle));
     ui.letGoN = snap.letGoNew.n;
     ui.letGoAt = ms ? ms : 1;
+    if (!ui.holdOldCount && pendingOldOpen >= 0) {
+      ui.prevOpenCount = pendingOldOpen;
+      ui.prevTotalCount = pendingOldTotal;
+      ui.holdOldCount = true;
+      ui.countStepAt = 0;
+    }
+    pendingOldOpen = -1;
+    pendingOldTotal = -1;
+    pendingAddId[0] = 0;
+    ui.pinId[0] = 0;
+    ui.pinIdx = -1;
+    ui.spotlightId[0] = 0;
     Serial.printf("let go: %s (%u)\n", ui.letGoTitle, ui.letGoN);
   } else if (addedWaiting) {
     addedWaiting = 0;
@@ -403,6 +476,19 @@ static void showArrivals(uint32_t ms, bool touching, bool night) {
     strlcpy(ui.addWho, snap.addedNew.who, sizeof(ui.addWho));
     ui.addN = snap.addedNew.n;
     ui.addAt = ms ? ms : 1;
+    if (!ui.holdOldCount && pendingOldOpen >= 0) {
+      ui.prevOpenCount = pendingOldOpen;
+      ui.prevTotalCount = pendingOldTotal;
+      ui.holdOldCount = true;
+      ui.countStepAt = 0;
+    }
+    if (pendingAddId[0]) strlcpy(ui.spotlightId, pendingAddId, sizeof(ui.spotlightId));
+    else ui.spotlightId[0] = 0;
+    pendingOldOpen = -1;
+    pendingOldTotal = -1;
+    pendingAddId[0] = 0;
+    ui.pinId[0] = 0;
+    ui.pinIdx = -1;
   }
 }
 
@@ -731,6 +817,24 @@ void loop() {
   if (ui.completedAt && ms - ui.completedAt > COMPLETED_MS) {
     ui.completedAt = 0;
     ui.sel = -1;
+  }
+
+  // Beat 3 hand-off: once witness animation or local completion exits back to Today home,
+  // release any pinned slot/spotlight and animate the hero count step.
+  const bool witnessing = faceGhosting(ui, ms) || faceLettingGo(ui, ms) || faceAdding(ui, ms);
+  if (!witnessing && !ui.completedAt && (ui.holdOldCount || ui.pinId[0] || ui.spotlightId[0])) {
+    if (ui.holdOldCount && ui.view == VIEW_TODAY && ui.sel < 0) {
+      ui.countStepAt = ms ? ms : 1;
+    }
+    ui.holdOldCount = false;
+    ui.pinId[0] = 0;
+    ui.pinIdx = -1;
+    ui.spotlightId[0] = 0;
+  }
+  if (ui.countStepAt && ms - ui.countStepAt >= COUNT_STEP_MS) {
+    ui.countStepAt = 0;
+    ui.prevOpenCount = -1;
+    ui.prevTotalCount = -1;
   }
 
   static uint32_t lastFrame = 0, wakeUntil = 0;
