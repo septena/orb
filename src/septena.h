@@ -40,6 +40,7 @@ struct OrbTask {
   bool working;         // an agent currently holds a live claim
   bool workedOnToday;   // open task with a stopped Do session today
   bool review;          // waits in Review (an agent finished it or asked)
+  bool proposal;        // an agent's suggestion, not yet accepted: drawn dashed
   bool done;            // completed today (server, or this orb in flight)
 };
 
@@ -85,6 +86,8 @@ struct AddedArrival {
   uint8_t n;
   char title[112];     // the newest
   char who[28];        // the agent that added them all, empty = you or mixed
+  bool proposal;       // one or more are agent suggestions in the Inbox:
+                       // title and who are then the newest suggestion's
 };
 struct LetGoArrival {
   uint32_t seq;

@@ -523,6 +523,30 @@ static DueState parseDueState(const char *s) {
   return DUE_NONE;
 }
 
+// Agent suggestions (proposals). The snapshot has no proposal flag yet, so
+// the orb remembers which tasks an agent added (the `added` events, kept for
+// 24 hours by the server) and draws an open one that is still in the Inbox
+// as a proposal. Once the server sends `proposal` on todayItems, its answer
+// wins and the local guess is off.
+static bool proposalFromServer = false;
+static const uint8_t ID_RING = 48;
+struct IdRing {
+  char ids[ID_RING][16];
+  uint8_t next;
+  bool has(const char *id) const {
+    if (!id[0]) return false;
+    for (uint8_t i = 0; i < ID_RING; i++) if (strcmp(ids[i], id) == 0) return true;
+    return false;
+  }
+  void add(const char *id) {
+    if (!id[0] || has(id)) return;
+    strlcpy(ids[next], id, sizeof(ids[0]));
+    next = (uint8_t)((next + 1) % ID_RING);
+  }
+};
+static IdRing agentAdded = {};   // tasks an agent created
+static IdRing addedShown = {};   // tasks whose `added` event was seen (one pulse per task)
+
 static void fillTodayItem(OrbTask &t, JsonObject o) {
   memset(&t, 0, sizeof(t));
   strlcpy(t.id, o["id"] | "", sizeof(t.id));
@@ -540,6 +564,10 @@ static void fillTodayItem(OrbTask &t, JsonObject o) {
   t.working = o["working"] | false;
   t.workedOnToday = o["workedOnToday"] | false;
   t.review = o["review"] | false;
+  if (o["proposal"].is<bool>()) {
+    proposalFromServer = true;
+    t.proposal = o["proposal"].as<bool>();
+  }
 }
 
 // Advent calendar slot merge: keeps each task's ring slot stable all day.
@@ -710,17 +738,36 @@ static bool fetchSnapshot() {
   }
 
   // Parse witness events (`let_go`, `added`). Baseline on first fetch announces nothing.
-  uint8_t addedN = 0, letGoN = 0;
-  bool oneAgent = true;
+  // The server's `added` seq is the task's current revision, so an edit to a
+  // task added in the last 24 hours (or accepting a suggestion) sends the
+  // event again: `addedShown` keeps that to one announcement per task.
+  for (JsonObject ev : doc["events"].as<JsonArray>()) {
+    if (strcmp(ev["kind"] | "", "added") != 0) continue;
+    if (strcmp(ev["actor"] | "", "agent") == 0) agentAdded.add(ev["taskId"] | "");
+  }
+  if (!proposalFromServer)
+    for (uint8_t i = 0; i < openN; i++) open[i].proposal = open[i].inbox && agentAdded.has(open[i].id);
+  auto openProposal = [&](const char *id) -> bool {
+    for (uint8_t i = 0; i < openN; i++) if (strcmp(open[i].id, id) == 0) return open[i].proposal;
+    return false;
+  };
+
+  uint8_t addedN = 0, letGoN = 0, proposalN = 0;
+  bool oneAgent = true, oneProposer = true;
   char addTitle[112] = "", addWho[28] = "", letGoTitle[112] = "";
+  char propTitle[112] = "", propWho[28] = "";
   uint32_t maxEvRev = lastEventRev;
 
   for (JsonObject ev : doc["events"].as<JsonArray>()) {
     const uint32_t seq = ev["seq"] | 0;
     if (seq > maxEvRev) maxEvRev = seq;
-    if (!eventBaseline || seq <= lastEventRev) continue;
     const char *kind = ev["kind"] | "";
+    const char *taskId = ev["taskId"] | "";
+    const bool fresh = eventBaseline && seq > lastEventRev;
     if (strcmp(kind, "added") == 0) {
+      const bool again = addedShown.has(taskId);
+      addedShown.add(taskId);
+      if (!fresh || again) continue;
       const bool agent = strcmp(ev["actor"] | "", "agent") == 0;
       const char *name = agent ? (ev["actorName"] | "Claude") : "";
       if (!addedN) {
@@ -730,7 +777,17 @@ static bool fetchSnapshot() {
         oneAgent = false;
       }
       addedN++;
+      if (agent && openProposal(taskId)) {
+        if (!proposalN) {
+          strlcpy(propTitle, ev["title"] | "", sizeof(propTitle));
+          strlcpy(propWho, name, sizeof(propWho));
+        } else if (strncmp(propWho, name, sizeof(propWho) - 1) != 0) {
+          oneProposer = false;
+        }
+        proposalN++;
+      }
     } else if (strcmp(kind, "let_go") == 0) {
+      if (!fresh) continue;
       if (!letGoN) strlcpy(letGoTitle, ev["title"] | "", sizeof(letGoTitle));
       letGoN++;
     }
@@ -822,6 +879,12 @@ static bool fetchSnapshot() {
     board.addedNew.n = addedN;
     strlcpy(board.addedNew.title, addTitle, sizeof(board.addedNew.title));
     strlcpy(board.addedNew.who, oneAgent ? addWho : "", sizeof(board.addedNew.who));
+    board.addedNew.proposal = proposalN > 0;
+    if (proposalN) {
+      // One pulse for the batch: the newest suggestion leads, the rest are "and N more".
+      strlcpy(board.addedNew.title, propTitle, sizeof(board.addedNew.title));
+      strlcpy(board.addedNew.who, oneProposer ? propWho : "", sizeof(board.addedNew.who));
+    }
   }
   if (letGoN) {
     board.letGoNew.seq++;

@@ -35,6 +35,7 @@ struct UiState {
   // A task created on another device or by an agent: named for a moment.
   char addTitle[112] = "";
   char addWho[28] = "";        // the agent, empty = you
+  bool addProposal = false;    // an agent suggestion: soft glow + dashed box, not the plus
   uint8_t addN = 0;
   uint32_t addAt = 0;
   // A hand-off that just arrived: a card over the ring. cardAt 0 = none.

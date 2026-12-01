@@ -173,6 +173,7 @@ static uint16_t segColor(const Snapshot &s, const OrbTask &t) {
   if (t.dueState == DUE_PAST || t.dueState == DUE_TODAY) return OVERDUE;
   if (t.working) return s.accent;
   if (t.starred) return STARRED;   // starred: yellow checkbox outline (the area emoji sits inside)
+  if (t.proposal) return CHECKBOX; // a suggestion: full gray so its dashes read across the desk
   if (t.stuck || t.waitingOn[0] || t.inbox) return FAINT;
   return CHECKBOX;
 }
@@ -222,6 +223,7 @@ struct SegStyle {
   float dueLen;         // share of the slot's width
   bool checked;         // canonical checkmark glyph inside done checkbox tile
   const char *emoji;    // parent area emoji inside open checkbox tile, or nullptr
+  bool dashed;          // hollow outline drawn dashed: an agent proposal
 };
 
 static SegStyle styleOf(const Snapshot &s, const OrbTask &t) {
@@ -237,6 +239,7 @@ static SegStyle styleOf(const Snapshot &s, const OrbTask &t) {
       0,
       t.done,
       (!t.done && !t.review && t.areaEmoji[0]) ? t.areaEmoji : nullptr,
+      t.proposal && !t.done && !t.review,
   };
   // Starred shows as a yellow checkbox outline (segColor), not a star mark.
   return st;
@@ -263,6 +266,31 @@ static void drawMark(float mx, float my, bool star, uint16_t c) {
 }
 
 static float distSeg(float px0, float py0, float ax, float ay, float bx, float by);
+
+// The app's proposal dash on a rounded box outline (registry checkbox
+// proposalDash / proposalGap, src/motion.h). The app draws 2 pt on, 1 pt off
+// at a ~1.4 pt stroke; the orb is read from across a desk, so it takes the
+// pair as multiples of its own stroke width: on = 2 strokes, off = 1 stroke.
+// (ax, ay) is the pixel's distance from the box center along its two axes,
+// (hx, hy) the half sizes and cr the corner radius. The pattern is fitted to a
+// whole number of periods per quarter, centered on a dash at each axis, so the
+// four mirrored quarters join without a long dash or a double gap.
+static float dashAlpha(float ax, float ay, float hx, float hy, float cr, float stroke) {
+  const float ex = hx - cr, ey = hy - cr;
+  const float dx = ax - ex, dy = ay - ey;
+  float sAt;   // arc length from the middle of the long top edge, clockwise
+  if (dx > 0 && dy > 0) sAt = ex + cr * atan2f(dx, dy);
+  else if (dx > dy) sAt = ex + cr * (float)M_PI * 0.5f + (ey - ay);
+  else sAt = ax;
+  const float quarter = ex + ey + cr * (float)M_PI * 0.5f;
+  const float want = (CHECKBOX_PROPOSAL_DASH + CHECKBOX_PROPOSAL_GAP) * stroke;
+  const float periods = fmaxf(1.0f, roundf(quarter / want));
+  const float period = quarter / periods;
+  const float on = period * CHECKBOX_PROPOSAL_DASH / (CHECKBOX_PROPOSAL_DASH + CHECKBOX_PROPOSAL_GAP);
+  const float u = fmodf(sAt, period);
+  const float e = u <= period * 0.5f ? on * 0.5f - u : u - (period - on * 0.5f);
+  return fminf(1.0f, fmaxf(0.0f, e + 0.5f));
+}
 
 // Canonical crisp checkmark inside a completed ring checkbox tile (mirrors TaskCheckbox.swift).
 static uint16_t checkInkFor(uint16_t bg565) {
@@ -409,6 +437,7 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
       if (st[seg].hollow) {
         const float inner = fminf(1.0f, fmaxf(0.0f, d + hollowW + 0.5f));
         al = outer < inner ? outer : inner;
+        if (st[seg].dashed) al *= dashAlpha(ds, dr, hs, hr, cr, hollowW);
         if (st[seg].fill > 0) {
           const float top = RING_IN + st[seg].fill * (RING_OUT - RING_IN);
           const float fillA = fminf(1.0f, fmaxf(0.0f, top - r + 0.5f));
@@ -864,6 +893,24 @@ static float momentAlpha(uint32_t startMs, uint32_t ms) {
 
 enum WitnessKind : uint8_t { WITNESS_DONE = 0, WITNESS_ADDED, WITNESS_LET_GO };
 
+// The kicker, title and "and N more" of a witness moment: they glide up
+// into place on the check pop time and leave with the moment's fade.
+static void drawMomentText(uint32_t el, float fade, uint16_t col, const char *label, const char *title,
+                           uint8_t n) {
+  const float tp = fminf(1.0f, (float)el / (float)MOTION_CHECK_POP_MS);
+  const float tEase = 1.0f - (1.0f - tp) * (1.0f - tp);
+  const int16_t dy = (int16_t)((1.0f - tEase) * 10.0f);
+  const uint8_t tAlpha = (uint8_t)(tEase * fade * 255);
+  if (tAlpha <= 8) return;
+  if (label && label[0]) txtCenter(inter_small, label, CX, CY - 22 + dy, blend565(BLACK, col, tAlpha), 2);
+  txtWrappedFn(inter_title, title, innerChord, CY + 14 + dy, 36, blend565(BLACK, INK, tAlpha), 3);
+  if (n > 1) {
+    char more[24];
+    snprintf(more, sizeof(more), "and %u more", n - 1);
+    txtCenter(inter_body, more, CX, CY + 122 + dy, blend565(BLACK, MUTED, tAlpha));
+  }
+}
+
 // One unified, canonical witness animation for every transient interruption
 // (Done, Added, Let go): rounded-square checkbox pop + matching rounded-square
 // outward pulse ring + mark pop + gently rising title + smooth fade-out.
@@ -959,19 +1006,75 @@ static void drawWitnessMoment(uint32_t startMs, uint32_t ms, WitnessKind kind,
   }
 
   // 4. Kicker + title glide smoothly into place on one shared cadence.
-  const float tp = fminf(1.0f, (float)el / (float)MOTION_CHECK_POP_MS);
-  const float tEase = 1.0f - (1.0f - tp) * (1.0f - tp);
-  const int16_t dy = (int16_t)((1.0f - tEase) * 10.0f);
-  const uint8_t tAlpha = (uint8_t)(tEase * fade * 255);
-  if (tAlpha > 8) {
-    if (label && label[0]) txtCenter(inter_small, label, CX, CY - 22 + dy, blend565(BLACK, col, tAlpha), 2);
-    txtWrappedFn(inter_title, title, innerChord, CY + 14 + dy, 36, blend565(BLACK, INK, tAlpha), 3);
-    if (n > 1) {
-      char more[24];
-      snprintf(more, sizeof(more), "and %u more", n - 1);
-      txtCenter(inter_body, more, CX, CY + 122 + dy, blend565(BLACK, MUTED, tAlpha));
+  drawMomentText(el, fade, col, label, title, n);
+}
+
+// An agent suggestion lands in the Inbox. Not the completion motion: one
+// soft glow swells out of the glass and settles, and the suggestion's row
+// rises in after it with the app's dashed proposal box. Nothing pops or
+// overshoots: a suggestion asks for a look, it is not done.
+// Orb-only timing (the app has no glow token), like RADIAL_WAVE_MS.
+static const uint32_t PROPOSAL_GLOW_MS = 1400;
+static const uint32_t PROPOSAL_ROW_AT_MS = 420;   // the row starts rising near the glow's peak
+static void drawProposalMoment(uint32_t startMs, uint32_t ms, uint16_t col, const char *label,
+                               const char *title, uint8_t n) {
+  const uint32_t el = ms - startMs;
+  const float fade = momentAlpha(startMs, ms);
+  if (fade <= 0) return;
+  uint16_t *fb = gfx->fb();
+
+  // 1. The glow: one slow swell and exhale of the accent inside the glass.
+  if (el < PROPOSAL_GLOW_MS) {
+    const float p = (float)el / (float)PROPOSAL_GLOW_MS;
+    const float sw = sinf((float)M_PI * p);
+    const float env = sw * sw * 0.34f;
+    const float R = RING_IN - 12.0f, R2 = R * R;
+    for (int16_t y = (int16_t)(CY - R); y <= (int16_t)(CY + R); y++) {
+      if (y < 0 || y >= SCR_H) continue;
+      const float dy = y + 0.5f - CY, dy2 = dy * dy;
+      if (dy2 >= R2) continue;
+      const int16_t half = (int16_t)sqrtf(R2 - dy2);
+      uint16_t *row = fb + (uint32_t)y * SCR_W;
+      for (int16_t x = CX - half; x <= CX + half; x++) {
+        if (x < 0 || x >= SCR_W) continue;
+        const float dx = x + 0.5f - CX;
+        const float k = 1.0f - (dx * dx + dy2) / R2;   // 1 in the middle, 0 at the rim
+        const float a = k * k * env;
+        if (a < 0.01f) continue;
+        row[x] = blend565(row[x], col, (uint8_t)(a * 255));
+      }
     }
   }
+  if (el < PROPOSAL_ROW_AT_MS) return;
+  const uint32_t rel = el - PROPOSAL_ROW_AT_MS;
+
+  // 2. The dashed proposal box eases in (no spring), outline only, nothing inside.
+  const float bp = fminf(1.0f, (float)rel / (float)MOTION_CHECK_POP_MS);
+  const float bEase = 1.0f - (1.0f - bp) * (1.0f - bp);
+  const float cyBox = (float)(CY - 78);
+  const float hs = 24.0f * (0.86f + 0.14f * bEase);
+  const float strokeW = 3.2f;
+  const float cr = hs * 0.5f;
+  const float boxA = bEase * fade;
+  const int16_t rBox = (int16_t)(hs + 3);
+  for (int16_t y = (int16_t)cyBox - rBox; y <= (int16_t)cyBox + rBox; y++) {
+    if (y < 0 || y >= SCR_H) continue;
+    for (int16_t x = CX - rBox; x <= CX + rBox; x++) {
+      if (x < 0 || x >= SCR_W) continue;
+      const float d = sdRoundBox(x + 0.5f, y + 0.5f, (float)CX, cyBox, hs);
+      const float outer = fminf(1.0f, fmaxf(0.0f, 0.5f - d));
+      const float inner = fminf(1.0f, fmaxf(0.0f, d + strokeW + 0.5f));
+      float a = outer < inner ? outer : inner;
+      if (a <= 0) continue;
+      a *= dashAlpha(fabsf(x + 0.5f - CX), fabsf(y + 0.5f - cyBox), hs, hs, cr, strokeW) * boxA;
+      if (a <= 0) continue;
+      uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
+      dst = blend565(dst, INK, (uint8_t)(a * 255));
+    }
+  }
+
+  // 3. Kicker + title, on the same cadence as every witness moment.
+  drawMomentText(rel, fade, col, label, title, n);
 }
 
 static void waitingCounts(const Snapshot &s, uint8_t *reviews, uint8_t *questions) {
@@ -1181,10 +1284,16 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
   }
   if (faceAdding(ui, ms)) {
     char label[48] = "ADDED";
+    if (ui.addProposal) strlcpy(label, "SUGGESTED", sizeof(label));
     if (ui.addWho[0]) {
       char who[28];
       upper(ui.addWho, who, sizeof(who));
-      snprintf(label, sizeof(label), "ADDED BY %s", who);
+      snprintf(label, sizeof(label), "%s BY %s", ui.addProposal ? "SUGGESTED" : "ADDED", who);
+    }
+    if (ui.addProposal) {
+      drawRadialHoldArc(ui.addAt, GHOST_MS, ms, s.accent, false);
+      drawProposalMoment(ui.addAt, ms, s.accent, label, ui.addTitle, ui.addN);
+      return;
     }
     drawRadialWave(ui.addAt, ms, s.accent, false);
     drawRadialHoldArc(ui.addAt, GHOST_MS, ms, s.accent, false);
