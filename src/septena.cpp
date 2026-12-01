@@ -543,15 +543,11 @@ static void fillTodayItem(OrbTask &t, JsonObject o) {
   t.review = o["review"] | false;
 }
 
-// Advent calendar slot merge: keeps each task's ring slot stable all day.
+// Group open tasks first in exact Today order (Inbox then Areas), followed by done-today tasks at the end.
 static uint8_t mergeSlots(char (*slotIds)[16], uint8_t &slotCount, uint8_t max,
                           const OrbTask *done, uint8_t doneN,
                           const OrbTask *open, uint8_t openN, OrbTask *out) {
   uint8_t n = 0;
-  auto findOpen = [&](const char *id) -> int16_t {
-    for (uint8_t i = 0; i < openN; i++) if (strcmp(open[i].id, id) == 0) return i;
-    return -1;
-  };
   auto findDone = [&](const char *id) -> int16_t {
     for (uint8_t i = 0; i < doneN; i++) if (strcmp(done[i].id, id) == 0) return i;
     return -1;
@@ -560,28 +556,14 @@ static uint8_t mergeSlots(char (*slotIds)[16], uint8_t &slotCount, uint8_t max,
     for (uint8_t i = 0; i < n; i++) if (strcmp(out[i].id, id) == 0) return true;
     return false;
   };
-  for (uint8_t i = 0; i < doneN && n < max; i++) {
-    bool slotted = false;
-    for (uint8_t k = 0; k < slotCount; k++) if (strcmp(slotIds[k], done[i].id) == 0) slotted = true;
-    if (!slotted) { out[n] = done[i]; out[n].done = true; n++; }
-  }
-  for (uint8_t k = 0; k < slotCount && n < max; k++) {
-    const int16_t d = findDone(slotIds[k]);
-    if (d >= 0) {
-      if (!inOut(slotIds[k])) { out[n] = done[d]; out[n].done = true; n++; }
-      continue;
-    }
-    const int16_t o = findOpen(slotIds[k]);
-    if (o >= 0) out[n++] = open[o];
-  }
   for (uint8_t i = 0; i < openN && n < max; i++) {
     if (findDone(open[i].id) >= 0 || inOut(open[i].id)) continue;
-    int16_t at = -1;
-    for (int16_t p = (int16_t)i - 1; p >= 0 && at < 0; p--)
-      for (uint8_t k = 0; k < n; k++) if (strcmp(out[k].id, open[p].id) == 0) { at = k; break; }
-    const uint8_t pos = (uint8_t)(at + 1);
-    memmove(&out[pos + 1], &out[pos], sizeof(OrbTask) * (n - pos));
-    out[pos] = open[i];
+    out[n++] = open[i];
+  }
+  for (uint8_t i = 0; i < doneN && n < max; i++) {
+    if (inOut(done[i].id)) continue;
+    out[n] = done[i];
+    out[n].done = true;
     n++;
   }
   slotCount = n;
