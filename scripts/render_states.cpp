@@ -478,17 +478,7 @@ int main(int argc, char **argv) {
     renderShot(outDir, "review.png", s, ui, baseMs + 9000);
   }
 
-  // 11. Week ahead screen
-  {
-    simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 45);
-    Snapshot s = makeBaseSnapshot();
-    UiState ui = {};
-    ui.view = VIEW_WEEK;
-    ui.weekSel = 0;
-    renderShot(outDir, "week.png", s, ui, baseMs + 10000);
-  }
-
-  // 12. Sign-in pairing screen (server-rendered 29x29 QR matrix + fallback code)
+  // 11. Sign-in pairing screen (server-rendered 29x29 QR matrix + fallback code)
   if (!featuredOnly) {
     simNowEpoch = makeUtcEpoch(2026, 11, 30, 10, 50);
     Snapshot s = {};

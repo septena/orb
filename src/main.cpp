@@ -1,22 +1,23 @@
 // tinyseptena: Septena on the Waveshare ESP32-S3-Touch-AMOLED-1.75 round board.
 //
-// Three screens, stepped through with BOOT: Today, Week ahead, Review. (The
-// Inbox is the band at the top of Today, not a place of its own.)
+// Two screens: Today and Review. (The Inbox is the band at the top of Today,
+// not a place of its own.)
 //
 //   Today   the ring of today's tasks, or the active server-synced Do (#18).
 //           Touch the ring to open the task under the finger (slide to move);
 //           hold the middle to complete it; tap the middle of an open task to
 //           start a Do. During a Do, hold to finish or tap for Stop for now /
 //           Keep going.
-//   Week    seven boxes from tomorrow. Touch the ring to pick a day.
-//   Review  what agents ask and hand back. Touch the ring to pick one; tap a
-//           row to choose, hold the middle to confirm.
+//   Review  what agents ask and hand back. Use the full screen; touch the outer
+//           rim (or press PWR) to step through items; tap a row to choose, hold
+//           to confirm.
 //
 // Buttons:
-//   BOOT press   the next screen.
-//   BOOT hold    the same as holding the middle (complete, accept);
-//                on a screen with nothing to act on, 5 s opens Wi-Fi setup.
-//   PWR press    back to Today / active Do; on home, refresh.
+//   PWR press (left)    step through Today tasks or Review items one by one.
+//   BOOT press (right)  back to Today home if an item/menu is open; otherwise
+//                       switch between Today and Review.
+//   BOOT hold (right)   the same as holding the middle (complete, accept);
+//                       on a screen with nothing to act on, 5 s opens Wi-Fi setup.
 //
 // The Arduino loop draws; septena.cpp does the network on its own task.
 #include <Arduino.h>
@@ -72,7 +73,6 @@ static uint8_t brightnessFor(time_t now) {
 
 static uint8_t ringCount() {
   switch (ui.view) {
-    case VIEW_WEEK: return snap.weekValid ? 7 : 0;
     case VIEW_REVIEW: return snap.reviewN;
     default: return snap.count;
   }
@@ -80,7 +80,6 @@ static uint8_t ringCount() {
 
 static int16_t &selection() {
   switch (ui.view) {
-    case VIEW_WEEK: return ui.weekSel;
     case VIEW_REVIEW: return ui.reviewSel;
     default: return ui.sel;
   }
@@ -508,19 +507,33 @@ static bool handleButtons(const InputFrame &in, uint32_t ms) {
     if (!bootUsed && held < 600 && ready && faceCard(ui)) {
       openCard();
     } else if (!bootUsed && held < 600 && ready) {
-      endWhisper();
-      ui.view = (View)((ui.view + 1) % VIEW_COUNT);
-      ui.pick = -1;
-      ui.doMenu = false;
-      if (ui.view == VIEW_TODAY) ui.sel = -1;
-      Serial.printf("view: %u\n", ui.view);
-      if (ui.view != VIEW_TODAY) netRefreshNow();
+      if (ui.view == VIEW_TODAY && (ui.sel >= 0 || ui.doMenu)) {
+        goToday();
+      } else if (ui.view == VIEW_TODAY) {
+        endWhisper();
+        ui.view = VIEW_REVIEW;
+        ui.pick = -1;
+        ui.doMenu = false;
+        Serial.println("view: review");
+        netRefreshNow();
+      } else {
+        goToday();
+        Serial.println("view: today");
+      }
     }
     return true;
   }
   if (in.bPressed) {
-    if (ui.view != VIEW_TODAY || ui.sel >= 0 || faceCard(ui) || ui.doMenu) goToday();
-    else { netRefreshNow(); ui.refreshAt = ms; }
+    if (ready) {
+      endCard();
+      endWhisper();
+      ui.doMenu = false;
+      if (ui.view == VIEW_TODAY && snap.count > 0) {
+        select(ui.sel < 0 ? 0 : (int16_t)((ui.sel + 1) % snap.count));
+      } else if (ui.view == VIEW_REVIEW && snap.reviewN > 0) {
+        select((int16_t)((ui.reviewSel + 1) % snap.reviewN));
+      }
+    }
     return true;
   }
   return false;

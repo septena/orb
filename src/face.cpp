@@ -709,22 +709,6 @@ static void drawRippleAt(uint32_t startMs, uint32_t ms, uint16_t col, bool inwar
   drawRadialWave(startMs, ms, col, inward);
 }
 
-static void drawPager(View v) {
-  const float y = (v == VIEW_REVIEW) ? (CY + 201) : (CY + 172);
-  for (uint8_t i = 0; i < VIEW_COUNT; i++) {
-    const float x = CX + (i - (VIEW_COUNT - 1) / 2.0f) * 14;
-    uint16_t *fb = gfx->fb();
-    const uint16_t c = i == v ? INK : FAINT;
-    for (int16_t py = (int16_t)(y - 4); py <= (int16_t)(y + 4); py++)
-      for (int16_t pxl = (int16_t)(x - 4); pxl <= (int16_t)(x + 4); pxl++) {
-        const float al = 3.0f + 0.5f - hypotf(pxl + 0.5f - x, py + 0.5f - y);
-        if (al <= 0) continue;
-        uint16_t &dst = fb[(uint32_t)py * SCR_W + pxl];
-        dst = blend565(dst, c, al >= 1 ? 255 : (uint8_t)(al * 255));
-      }
-  }
-}
-
 static int16_t innerChord(int16_t baseline, int16_t *xLeft) {
   const float r = RING_IN - 28;  // keeps the 151 px text chord from before the 36 px band
   const float dy = fabsf(baseline - 8 - CY);
@@ -1541,63 +1525,6 @@ static void dayName(const char *ymd, char *out, size_t cap) {
   snprintf(out, cap, "%s %d %s", WEEKDAYS[t.tm_wday], d, (m >= 1 && m <= 12) ? MONTHS[m - 1] : "");
 }
 
-static void drawWeek(const Snapshot &s, const UiState &ui, uint32_t ms) {
-  if (!s.weekValid) {
-    txtCenter(inter_title, "Week ahead", CX, CY - 10, INK);
-    txtCenter(inter_body, "Loading", CX, CY + 24, MUTED);
-    return;
-  }
-  uint8_t most = 1;
-  for (uint8_t k = 0; k < 7; k++) if (s.week[k].count > most) most = s.week[k].count;
-  SegStyle st[7];
-  for (uint8_t k = 0; k < 7; k++) {
-    const WeekDay &w = s.week[k];
-    st[k] = {s.accent, true, w.count ? 0.15f + 0.85f * w.count / most : 0, false, false, false,
-             (uint16_t)(w.due ? INK : 0), 0, 0, false};
-  }
-  const int16_t sel = ui.weekSel >= 0 && ui.weekSel < 7 ? ui.weekSel : 0;
-  memset(slotBreak, 0, sizeof(slotBreak));
-  breakSig = 0;
-  drawRing(st, 7, sel, -1, s.accent, ms);
-  const WeekDay &w = s.week[sel];
-  char name[24];
-  dayName(w.date, name, sizeof(name));
-
-  // Compact 2-line top header so the wide center of the round glass holds up to 6 tasks.
-  char head[40];
-  if (w.count) snprintf(head, sizeof(head), "%s  \xE2\x80\xA2  %u%s", sel == 0 ? "TOMORROW" : "WEEK", w.count,
-                        w.due ? "  \xE2\x80\xA2  DUE" : "");
-  else snprintf(head, sizeof(head), "%s", sel == 0 ? "TOMORROW" : "WEEK AHEAD");
-  txtCenter(inter_small, head, CX, CY - 110, w.due ? s.accent : MUTED, 2);
-  txtCenter(inter_title, name, CX, CY - 76, INK);
-
-  if (!w.count) {
-    txtCenter(inter_body, w.due ? "A deadline" : "Nothing planned", CX, CY + 6, w.due ? s.accent : MUTED);
-    return;
-  }
-
-  // Start right across the widest chord of the dial (y = CY - 38 .. CY + 92).
-  const uint8_t maxRows = (w.count > MAX_WEEK_TITLES) ? (MAX_WEEK_TITLES - 1) : MAX_WEEK_TITLES;
-  const uint8_t showN = w.titleN < maxRows ? w.titleN : maxRows;
-  int16_t y = CY - 38;
-  for (uint8_t i = 0; i < showN; i++) {
-    int16_t xl;
-    const int16_t width = innerChord(y, &xl);
-    const char *next;
-    const uint16_t len = txtFitLine(inter_body, w.titles[i], width - 12, &next);
-    char line[72];
-    strlcpy(line, w.titles[i], len + 1 < sizeof(line) ? len + 1 : sizeof(line));
-    if (*next) strlcat(line, "\xE2\x80\xA6", sizeof(line));
-    txtCenter(inter_body, line, CX, y, INK);
-    y += 26;
-  }
-  if (w.count > showN) {
-    char more[24];
-    snprintf(more, sizeof(more), "+ %u more", w.count - showN);
-    txtCenter(inter_small, more, CX, y + 4, HINT, 1);
-  }
-}
-
 static void drawItem(const Snapshot &s, const char *label, const OrbTask &t, const char *note,
                      const char *holdHint, const char *doneHint, float hold) {
   txtCenter(inter_small, label, CX, CY - 104, MUTED, 2);
@@ -1926,8 +1853,8 @@ static void drawCapsule(float ax, float ay, float bx, float by, float rad, uint1
   }
 }
 
-// Helper: paint a 4x4 supersampled 4-vertex polygon (north pointer chevron).
-static void drawQuad4x(const float vx[4], const float vy[4], uint16_t col) {
+// Helper: paint a 4x4 supersampled 4-vertex polygon with subtle top-lit bevel shading (north pointer chevron).
+static void drawShadedChevron4x(const float vx[4], const float vy[4], uint16_t baseCol, float cvTop, float cvH) {
   float minX = vx[0], maxX = vx[0], minY = vy[0], maxY = vy[0];
   for (uint8_t i = 1; i < 4; i++) {
     if (vx[i] < minX) minX = vx[i];
@@ -1942,6 +1869,8 @@ static void drawQuad4x(const float vx[4], const float vy[4], uint16_t col) {
   const int16_t y1 = (int16_t)fminf((float)(SCR_H - 1), ceilf(maxY + 1));
   for (int16_t y = y0; y <= y1; y++) {
     uint16_t *row = fb + (uint32_t)y * SCR_W;
+    const float py = y + 0.5f;
+    const float v = fminf(1.0f, fmaxf(0.0f, (py - cvTop) / cvH));
     for (int16_t x = x0; x <= x1; x++) {
       uint8_t hits = 0;
       for (uint8_t sy = 0; sy < 4; sy++)
@@ -1957,85 +1886,140 @@ static void drawQuad4x(const float vx[4], const float vy[4], uint16_t col) {
           if (in) hits++;
         }
       if (!hits) continue;
+      const float px = x + 0.5f;
+      const float facet = fminf(1.0f, fmaxf(0.0f, (px - (CX - 2.0f)) / 4.0f));
+      const float dTop = fminf(distSeg(px, py, vx[0], vy[0], vx[1], vy[1]),
+                               distSeg(px, py, vx[0], vy[0], vx[3], vy[3]));
+      float keep = (255.0f - v * 56.0f) * (1.0f - 0.07f * facet);
+      uint16_t col = blend565(BLACK, baseCol, (uint8_t)keep);
+      if (facet < 1.0f) col = blend565(col, INK, (uint8_t)(13.0f * (1.0f - facet)));
+      if (dTop < 2.5f) {
+        const float edge = 1.0f - dTop / 2.5f;
+        col = blend565(col, INK, (uint8_t)(edge * 50.0f));
+      }
       row[x] = blend565(row[x], col, hits >= 16 ? 255 : (uint8_t)(hits * 16));
     }
   }
 }
 
-// Full-bleed vector Septena dial: the entire 466x466 round AMOLED glass IS the
-// canonical app icon, tuned with delicate horological proportions for physical
-// desk scale (hairline bezel rim, slender 7-day baton ticks, crisp north
-// chevron, and refined center checkmark).
+// Helper: single unified SDF pass for the rounded checkmark with subtle overhead lighting.
+static void drawShadedCheck(float x0, float y0, float x1, float y1, float x2, float y2, float rad, uint16_t baseCol) {
+  auto closestSeg = [](float px, float py, float ax, float ay, float bx, float by, float &cx, float &cy) -> float {
+    const float vx = bx - ax, vy = by - ay;
+    const float len2 = vx * vx + vy * vy;
+    float t = len2 > 0.0f ? ((px - ax) * vx + (py - ay) * vy) / len2 : 0.0f;
+    if (t < 0.0f) t = 0.0f;
+    else if (t > 1.0f) t = 1.0f;
+    cx = ax + t * vx;
+    cy = ay + t * vy;
+    return hypotf(px - cx, py - cy);
+  };
+  uint16_t *fb = gfx->fb();
+  const int16_t bx0 = (int16_t)fmaxf(0.0f, floorf(fminf(fminf(x0, x1), x2) - rad - 2.0f));
+  const int16_t bx1 = (int16_t)fminf((float)(SCR_W - 1), ceilf(fmaxf(fmaxf(x0, x1), x2) + rad + 2.0f));
+  const int16_t by0 = (int16_t)fmaxf(0.0f, floorf(fminf(fminf(y0, y1), y2) - rad - 2.0f));
+  const int16_t by1 = (int16_t)fminf((float)(SCR_H - 1), ceilf(fmaxf(fmaxf(y0, y1), y2) + rad + 2.0f));
+  const float topY = y2 - rad;
+  const float spanY = fmaxf(1.0f, (y1 + rad) - topY);
+  for (int16_t y = by0; y <= by1; y++) {
+    uint16_t *row = fb + (uint32_t)y * SCR_W;
+    const float py = y + 0.5f;
+    const float v = fminf(1.0f, fmaxf(0.0f, (py - topY) / spanY));
+    for (int16_t x = bx0; x <= bx1; x++) {
+      const float px = x + 0.5f;
+      float cx1 = 0.0f, cy1 = 0.0f, cx2 = 0.0f, cy2 = 0.0f;
+      const float d1 = closestSeg(px, py, x0, y0, x1, y1, cx1, cy1);
+      const float d2 = closestSeg(px, py, x1, y1, x2, y2, cx2, cy2);
+      const float d = d1 <= d2 ? d1 : d2;
+      const float al = fminf(1.0f, fmaxf(0.0f, rad + 0.5f - d));
+      if (al <= 0.0f) continue;
+      const float cx = d1 <= d2 ? cx1 : cx2;
+      const float cy = d1 <= d2 ? cy1 : cy2;
+      const float nx = (px - cx) / rad;
+      const float ny = (py - cy) / rad;
+      const float nz2 = 1.0f - nx * nx - ny * ny;
+      const float nz = nz2 > 0.0f ? sqrtf(nz2) : 0.0f;
+      const float lit = nx * (-0.18f) + ny * (-0.78f) + nz * 0.60f;
+      float shadeKeep = 255.0f * (1.0f - 0.08f * v);
+      if (lit < 0.45f) {
+        const float sh = fminf(1.0f, (0.45f - lit) / 0.85f);
+        shadeKeep *= (1.0f - 0.22f * sh);
+      }
+      uint16_t col = blend565(BLACK, baseCol, (uint8_t)shadeKeep);
+      if (lit > 0.55f) {
+        const float u = fminf(1.0f, (lit - 0.55f) / 0.45f);
+        const float hi = u * u * 0.28f;
+        col = blend565(col, INK, (uint8_t)(hi * 255.0f));
+      }
+      row[x] = blend565(row[x], col, al >= 1.0f ? 255 : (uint8_t)(al * 255.0f));
+    }
+  }
+}
+
+// Full-bleed vector Septena dial: the physical circular bezel IS the outer rim
+// (no drawn gray ring), pairing 6 major day batons and 14 minor sub-lines with
+// subtly top-lit physical shading on the north chevron and center checkmark.
 static void drawBoot(const char *status, const char *foot, uint16_t accent, uint32_t ms) {
   const float k = 215.5f / 353.0f;  // maps canonical 353-unit dial rim to RING_OUT (215.5 px)
-  const uint16_t dialRingCol = rgb(0x64, 0x64, 0x6A);
-  const uint16_t dialTickBase = rgb(0x4E, 0x4E, 0x56);
-  const uint16_t dialTickLit = rgb(0x8A, 0x8A, 0x94);
+  const uint16_t dialTickBase = rgb(0x78, 0x75, 0x6E);
+  const uint16_t dialTickLit = rgb(0xDC, 0xD9, 0xD2);
+  const uint16_t minorBase = rgb(0x2D, 0x2C, 0x29);
+  const uint16_t minorLit = rgb(0x52, 0x50, 0x4A);
   const uint16_t brand = accent ? accent : rgb(0x3B, 0x7F, 0xD6);
   const float breath = 0.88f + 0.12f * (0.5f + 0.5f * sinf(ms / 900.0f));
   const uint16_t brandLive = blend565(BLACK, brand, (uint8_t)(breath * 255.0f));
 
-  // 1. Hairline outer dial ring kissing the edge of the glass (2.2 px stroke).
-  if (px) {
-    uint16_t *fb = gfx->fb();
-    for (uint32_t i = 0; i < pxCount; i++) {
-      const float r = px[i].r16 / 16.0f;
-      if (r < 213.0f || r > 218.0f) continue;
-      const uint8_t a = edgeAlpha(r, 214.4f, 216.6f);
-      if (a) fb[px[i].idx] = blend565(fb[px[i].idx], dialRingCol, a);
-    }
-  }
-
-  // 2. Six slender radial baton ticks (the 7-day Septena dial, n = 1..6)
-  //    with a quiet clockwise shimmer while connecting, plus two small minor
-  //    ticks between each pair of the 7 markers (boot dial only).
+  // 1. Six major day batons (n = 1..6) and fourteen minor sub-lines (2 per 7-day
+  //    interval) with a quiet clockwise shimmer tuned for OLED contrast.
   const float phase = fmodf(ms / 2400.0f, 1.0f) * 7.0f;
-  const uint16_t minorCol = rgb(0x3A, 0x3A, 0x40);
   for (uint8_t n = 0; n < 7; n++) {
-    for (uint8_t k = 1; k <= 2; k++) {
-      const float a = 2.0f * (float)M_PI * (n + k / 3.0f) / 7.0f;
+    for (uint8_t k2 = 1; k2 <= 2; k2++) {
+      const float pos = (float)n + (float)k2 / 3.0f;
+      const float a = 2.0f * (float)M_PI * pos / 7.0f;
       const float sa = sinf(a), ca = cosf(a);
-      const float r0 = 184.0f, r1 = 196.0f;
-      drawCapsule(CX + sa * r0, CY - ca * r0, CX + sa * r1, CY - ca * r1, 1.5f, minorCol);
+      const float r0 = 194.0f, r1 = 205.0f;
+      float d = fabsf(phase - pos);
+      if (d > 3.5f) d = 7.0f - d;
+      const float glow = d < 1.0f ? (1.0f - d) : 0.0f;
+      const uint16_t mcol = blend565(minorBase, minorLit, (uint8_t)(glow * glow * 165.0f));
+      drawCapsule(CX + sa * r0, CY - ca * r0, CX + sa * r1, CY - ca * r1, 1.35f, mcol);
     }
   }
   for (uint8_t n = 1; n <= 6; n++) {
     const float a = 2.0f * (float)M_PI * n / 7.0f;
     const float sa = sinf(a), ca = cosf(a);
-    const float r0 = 166.0f, r1 = 194.0f;
+    const float r0 = 172.0f, r1 = 204.0f;
     float d = fabsf(phase - (float)n);
     if (d > 3.5f) d = 7.0f - d;
     const float glow = d < 1.2f ? (1.0f - d / 1.2f) : 0.0f;
-    const uint16_t tcol = blend565(dialTickBase, dialTickLit, (uint8_t)(glow * glow * 210.0f));
-    drawCapsule(CX + sa * r0, CY - ca * r0, CX + sa * r1, CY - ca * r1, 3.4f, tcol);
+    const uint16_t tcol = blend565(dialTickBase, dialTickLit, (uint8_t)(glow * glow * 220.0f));
+    drawCapsule(CX + sa * r0, CY - ca * r0, CX + sa * r1, CY - ca * r1, 3.5f, tcol);
   }
 
-  // 3. Delicate 12 o'clock accent north chevron — catches beat 0 of the 7-beat
-  //    clockwise pulse so all 7 markers around the dial light in sequence.
+  // 2. Delicate 12 o'clock accent north chevron — catches beat 0 of the 7-beat
+  //    clockwise pulse with subtle faceted bevel shading.
   float dn = phase;
   if (dn > 3.5f) dn = 7.0f - dn;
   const float nglow = dn < 1.2f ? (1.0f - dn / 1.2f) : 0.0f;
-  const uint16_t northBase = blend565(BLACK, brand, 175);
-  const uint16_t northLit = blend565(brand, INK, 115);
+  const uint16_t northBase = blend565(BLACK, brand, 195);
+  const uint16_t northLit = blend565(brand, INK, 95);
   const uint16_t northCol = blend565(northBase, northLit, (uint8_t)(nglow * nglow * 255.0f));
-  const float cvTop = CY - 203.0f;
-  const float cvW = 19.0f, cvH = 44.0f, cvNotch = 32.0f;
+  const float cvTop = CY - 210.0f;
+  const float cvW = 19.5f, cvH = 44.0f, cvNotch = 32.0f;
   const float cvx[4] = {CX, CX + cvW, CX, CX - cvW};
   const float cvy[4] = {cvTop, cvTop + cvH, cvTop + cvNotch, cvTop + cvH};
-  drawQuad4x(cvx, cvy, northCol);
+  drawShadedChevron4x(cvx, cvy, northCol, cvTop, cvH);
 
-  // 4. Refined center Persimmon checkmark (~74% scale, 22 px stroke), giving the
-  //    dial generous pitch-black breathing room on OLED.
+  // 3. Center checkmark with subtle top-lit rounded volume.
   const float ck = k * 0.74f;
   const float cyOff = (status && status[0]) ? -12.0f : 0.0f;
   const float x0 = CX + (377.0f - 512.0f) * ck, y0 = CY + cyOff + (511.0f - 512.0f) * ck;
   const float x1 = CX + (460.0f - 512.0f) * ck, y1 = CY + cyOff + (597.0f - 512.0f) * ck;
   const float x2 = CX + (639.0f - 512.0f) * ck, y2 = CY + cyOff + (426.0f - 512.0f) * ck;
-  const float checkRad = 11.0f;
-  drawCapsule(x0, y0, x1, y1, checkRad, brandLive);
-  drawCapsule(x1, y1, x2, y2, checkRad, brandLive);
+  const float checkRad = 11.5f;
+  drawShadedCheck(x0, y0, x1, y1, x2, y2, checkRad, brandLive);
 
-  // 5. Whisper-quiet status tucked cleanly inside the lower dial cavity.
+  // 4. Whisper-quiet status tucked cleanly inside the lower dial cavity.
   if (status && status[0]) txtCenter(inter_body, status, CX, CY + 102, MUTED);
   if (foot && foot[0]) txtCenter(inter_small, foot, CX, CY + 126, HINT, 1);
 }
@@ -2098,7 +2082,6 @@ void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
   }
   if (!s.fetchedMs) { drawBoot(s.state == NET_OFFLINE ? "Offline" : "Loading Today", "", s.accent, ms); return; }
   switch (ui.view) {
-    case VIEW_WEEK: drawWeek(s, ui, ms); break;
     case VIEW_REVIEW: drawReview(s, ui, ms); break;
     default:
       if (ui.sel >= 0 && ui.sel < s.count) drawTask(s, ui, ms);
@@ -2106,5 +2089,4 @@ void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms) {
       drawBurst(s, ui, ms);
   }
   softenMiddle(s, ui, ms);
-  drawPager(ui.view);
 }

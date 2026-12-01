@@ -7,13 +7,12 @@
 
 #include "septena.h"
 
-// The screens BOOT steps through, in order.
-enum View : uint8_t { VIEW_TODAY = 0, VIEW_WEEK, VIEW_REVIEW, VIEW_COUNT };
+// The screens the right button steps through: Today and Review.
+enum View : uint8_t { VIEW_TODAY = 0, VIEW_REVIEW, VIEW_COUNT };
 
 struct UiState {
   View view = VIEW_TODAY;
   int16_t sel = -1;            // Today: the open task, -1 = home / active Do
-  int16_t weekSel = 0;         // Week: the day, 0 = tomorrow
   int16_t reviewSel = 0;       // Review: the item
   int8_t pick = -1;            // Review: the chosen row, -1 = none (a review's default is Accept)
   bool doMenu = false;         // Active Do: tapped center -> Stop for now / Keep going
