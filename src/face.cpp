@@ -41,6 +41,8 @@ static const float DUE_IN = 170.5f, DUE_OUT = 174;      // deadline line, just i
 static const float SEL_IN = 221, SEL_OUT = 226;         // selection mark
 static const float MARK_R = (RING_IN + RING_OUT) / 2, MARK_DOT = 4.5f;
 static const float PROG_IN = 150, PROG_OUT = 156;       // hold-to-act progress ring
+static const float THIN_IN = 219.5f, THIN_OUT = 224.5f; // outer rim line for full-screen Review / Asks
+static const float REV_R = 200.0f;                      // full-screen Review content radius inside the thin rim
 static const float BAND_IN = PROG_IN - 2, BAND_OUT = SEL_OUT + 2;
 
 struct RingPx {
@@ -133,6 +135,7 @@ bool faceInRing(int16_t x, int16_t y) {
   const float r = faceRadius(x, y);
   return r >= RING_IN - 30 && r <= SCR_W;
 }
+bool faceInReviewRim(int16_t x, int16_t y) { return faceRadius(x, y) >= THIN_IN - 20.0f; }
 bool faceInCenter(int16_t x, int16_t y) { return faceRadius(x, y) < RING_IN - 30; }
 
 int16_t faceSegmentAt(uint8_t n, int16_t x, int16_t y) {
@@ -511,6 +514,64 @@ static void drawDoRing(const Snapshot &s, float share, float progress, uint32_t 
   (void)ms;
 }
 
+// Thin outer rim ring for full-screen Review / Asks.
+static void drawThinRing(const SegStyle *st, uint8_t n, int16_t sel, float progress, uint16_t progCol, uint32_t ms) {
+  if (!px) return;
+  uint16_t *fb = gfx->fb();
+  const float breath = 0.72f + 0.28f * (0.5f + 0.5f * sinf(ms / 600.0f));
+  if (progress > 0.0f) {
+    const uint16_t progAng = (uint16_t)(fminf(progress, 0.9999f) * 65536.0f);
+    for (uint32_t k = 0; k < pxCount; k++) {
+      const RingPx &p = px[k];
+      const float r = p.r16 / 16.0f;
+      if (r < THIN_IN - 1.0f || r > THIN_OUT + 1.0f) continue;
+      const bool lit = p.ang <= progAng;
+      const uint8_t a = lit ? edgeAlpha(r, THIN_IN, THIN_OUT) : edgeAlpha(r, 220.5f, 223.5f);
+      if (a) fb[p.idx] = blend565(fb[p.idx], lit ? progCol : TRACK, a);
+    }
+    return;
+  }
+  const float rMid = (THIN_IN + THIN_OUT) * 0.5f;
+  const float segTurn = n > 0 ? 1.0f / (float)n : 1.0f;
+  const float gap = 0.020f;
+  uint16_t cols[MAX_REVIEW];
+  for (uint8_t i = 0; i < n && i < MAX_REVIEW; i++) {
+    if (st[i].checked) {
+      cols[i] = (n == 1 || i == sel) ? progCol : blend565(BLACK, progCol, 90);
+    } else if (n == 1) {
+      cols[i] = blend565(BLACK, INK, (uint8_t)(breath * 230.0f));
+    } else if (i == sel) {
+      cols[i] = blend565(BLACK, INK, (uint8_t)(breath * 235.0f));
+    } else {
+      cols[i] = blend565(BLACK, INK, 64);
+    }
+  }
+  for (uint32_t k = 0; k < pxCount; k++) {
+    const RingPx &p = px[k];
+    const float r = p.r16 / 16.0f;
+    if (r < THIN_IN - 1.0f || r > THIN_OUT + 1.0f) continue;
+    if (n <= 1) {
+      const uint8_t a = n ? edgeAlpha(r, THIN_IN, THIN_OUT) : edgeAlpha(r, 220.5f, 223.5f);
+      if (a) fb[p.idx] = blend565(fb[p.idx], n ? cols[0] : TRACK, a);
+      continue;
+    }
+    const float turn = p.ang / 65536.0f;
+    int8_t seg = (int8_t)(turn * n);
+    if (seg >= n) seg = n - 1;
+    const float segMid = (seg + 0.5f) * segTurn;
+    const float arc = 2.0f * (float)M_PI * r;
+    const float hs = (segTurn - gap) * 0.5f * arc;
+    const float hr = (seg == sel) ? 2.5f : 1.5f;
+    const float dr = fabsf(r - rMid);
+    const float ds = fabsf(turn - segMid) * arc;
+    const float qs = ds - (hs - hr);
+    const float d = qs > 0.0f ? (sqrtf(dr * dr + qs * qs) - hr) : (dr - hr);
+    const float al = fminf(1.0f, fmaxf(0.0f, 0.5f - d));
+    if (al <= 0.0f) continue;
+    fb[p.idx] = blend565(fb[p.idx], cols[seg], (uint8_t)(al * 255.0f));
+  }
+}
+
 // A slot fills in the app's check pop time (src/motion.h, from the septena
 // registry). Arrivals keep their own grow.
 static const uint32_t GROW_MS = 700, FILL_MS = MOTION_CHECK_POP_MS;
@@ -649,8 +710,9 @@ static void drawRippleAt(uint32_t startMs, uint32_t ms, uint16_t col, bool inwar
 }
 
 static void drawPager(View v) {
+  const float y = (v == VIEW_REVIEW) ? (CY + 201) : (CY + 172);
   for (uint8_t i = 0; i < VIEW_COUNT; i++) {
-    const float x = CX + (i - (VIEW_COUNT - 1) / 2.0f) * 14, y = CY + 172;
+    const float x = CX + (i - (VIEW_COUNT - 1) / 2.0f) * 14;
     uint16_t *fb = gfx->fb();
     const uint16_t c = i == v ? INK : FAINT;
     for (int16_t py = (int16_t)(y - 4); py <= (int16_t)(y + 4); py++)
@@ -669,6 +731,29 @@ static int16_t innerChord(int16_t baseline, int16_t *xLeft) {
   const float half = dy < r ? sqrtf(r * r - dy * dy) : 0;
   *xLeft = (int16_t)(CX - half);
   return (int16_t)(2 * half);
+}
+
+static int16_t reviewChord(int16_t baseline, int16_t *xLeft) {
+  const float dy = fabsf(baseline - 8 - CY);
+  const float half = dy < REV_R ? sqrtf(REV_R * REV_R - dy * dy) : 0;
+  *xLeft = (int16_t)(CX - half);
+  return (int16_t)(2 * half);
+}
+
+static uint8_t measureWrapped(const AaFont &f, const char *s, TxtWidthFn widthAt,
+                              int16_t baseline, int16_t lineH, uint8_t maxLines, bool *allFit) {
+  const char *p = s;
+  while (*p == ' ') p++;
+  uint8_t lines = 0;
+  for (; *p && lines < maxLines; lines++) {
+    const char *next;
+    int16_t xl;
+    const int16_t w = widthAt(baseline + lines * lineH, &xl);
+    if (w <= 0 || !txtFitLine(f, p, w, &next)) break;
+    p = next;
+  }
+  if (allFit) *allFit = (*p == 0);
+  return lines;
 }
 
 static void upper(const char *in, char *out, size_t cap) {
@@ -984,13 +1069,26 @@ static void waitingCounts(const Snapshot &s, uint8_t *reviews, uint8_t *question
   }
 }
 
-// Choice pills (Review choices & active Do menu).
+// Choice pills (Review full-screen choices & active Do menu).
 static const int16_t ROW_H = 34, ROW_GAP = 6;
 
 uint8_t faceChoiceCount(const ReviewItem &r) { return r.question ? r.optionN : 2; }
 
+static void reviewRowMetrics(const ReviewItem &r, int16_t *rowH, int16_t *rowGap) {
+  if (faceChoiceCount(r) >= 4) {
+    *rowH = 36;
+    *rowGap = 6;
+  } else {
+    *rowH = 40;
+    *rowGap = 8;
+  }
+}
+
 static int16_t rowsTop(const ReviewItem &r) {
-  return r.question ? CY + 96 - (int16_t)faceChoiceCount(r) * (ROW_H + ROW_GAP) + ROW_GAP : CY + 28;
+  int16_t rowH, rowGap;
+  reviewRowMetrics(r, &rowH, &rowGap);
+  const uint8_t n = faceChoiceCount(r);
+  return CY + 140 - (int16_t)n * (rowH + rowGap) + rowGap;
 }
 
 static void pillBox(int16_t topY, uint8_t i, int16_t *x, int16_t *y, int16_t *w) {
@@ -1002,12 +1100,25 @@ static void pillBox(int16_t topY, uint8_t i, int16_t *x, int16_t *y, int16_t *w)
   *x = CX - *w / 2;
 }
 
+static void reviewPillBox(const ReviewItem &r, uint8_t i, int16_t *x, int16_t *y, int16_t *w, int16_t *h) {
+  int16_t rowH, rowGap;
+  reviewRowMetrics(r, &rowH, &rowGap);
+  *h = rowH;
+  *y = rowsTop(r) + i * (rowH + rowGap);
+  const float far = fmaxf(fabsf(*y - CY), fabsf(*y + rowH - CY));
+  const float half = far < REV_R ? sqrtf(REV_R * REV_R - far * far) : 80;
+  *w = (int16_t)fminf(2 * half, 348.0f);
+  *x = CX - *w / 2;
+}
+
 int8_t faceChoiceAt(const ReviewItem &r, int16_t tx, int16_t ty) {
-  const int16_t topY = rowsTop(r);
+  int16_t rowH, rowGap;
+  reviewRowMetrics(r, &rowH, &rowGap);
+  (void)rowH;
   for (uint8_t i = 0; i < faceChoiceCount(r); i++) {
-    int16_t x, y, w;
-    pillBox(topY, i, &x, &y, &w);
-    if (tx >= x - 8 && tx < x + w + 8 && ty >= y - ROW_GAP / 2 && ty < y + ROW_H + ROW_GAP / 2) return i;
+    int16_t x, y, w, h;
+    reviewPillBox(r, i, &x, &y, &w, &h);
+    if (tx >= x - 8 && tx < x + w + 8 && ty >= y - rowGap / 2 && ty < y + h + rowGap / 2) return i;
   }
   return -1;
 }
@@ -1040,19 +1151,18 @@ static void drawPill(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t body, 
 
 static void drawChoices(const Snapshot &s, const ReviewItem &r, int8_t pick, float hold) {
   static const char *const REVIEW_ROWS[] = {"Accept", "Send back"};
-  const int16_t topY = rowsTop(r);
   for (uint8_t i = 0; i < faceChoiceCount(r); i++) {
-    int16_t x, y, w;
-    pillBox(topY, i, &x, &y, &w);
+    int16_t x, y, w, h;
+    reviewPillBox(r, i, &x, &y, &w, &h);
     const bool on = i == pick;
-    drawPill(x, y, w, ROW_H, on ? s.accent : INK, on ? 90 : 34, s.accent, on ? hold : 0);
+    drawPill(x, y, w, h, on ? s.accent : INK, on ? 100 : 32, s.accent, on ? hold : 0);
     const char *text = r.question ? r.options[i] : REVIEW_ROWS[i];
     const char *next;
-    const uint16_t len = txtFitLine(inter_body, text, w - 28, &next);
+    const uint16_t len = txtFitLine(inter_body, text, w - 32, &next);
     char line[72];
     strlcpy(line, text, len + 1u < sizeof(line) ? len + 1u : sizeof(line));
     if (*next) strlcat(line, "\xE2\x80\xA6", sizeof(line));
-    txtCenter(inter_body, line, CX, y + 23, INK);
+    txtCenter(inter_body, line, CX, y + (h + 13) / 2, INK);
   }
 }
 
@@ -1509,6 +1619,7 @@ static void drawItem(const Snapshot &s, const char *label, const OrbTask &t, con
 
 static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (!s.reviewN) {
+    drawThinRing(nullptr, 0, -1, -1.0f, s.accent, ms);
     txtCenter(inter_small, "REVIEW", CX, CY - 104, MUTED, 2);
     txtCenter(inter_title, "Nothing to review", CX, CY, INK);
     txtCenter(inter_body, "Agents hand work back here", CX, CY + 34, MUTED);
@@ -1523,31 +1634,75 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
   const OrbTask &t = s.review[sel].t;
   memset(slotBreak, 0, sizeof(slotBreak));
   breakSig = 0;
-  drawRing(st, s.reviewN, sel, t.done ? -1 : ui.hold, s.accent, ms);
+  drawThinRing(st, s.reviewN, sel, t.done ? -1.0f : ui.hold, s.accent, ms);
   const ReviewItem &r = s.review[sel];
   if (t.done) {
     static const char *const DONE[] = {"", "Accepted", "Sent back", "Answered"};
-    drawItem(s, r.question ? "YOUR AGENT ASKED" : "REVIEW", t, "", "", DONE[r.handled], 0);
+    txtCenter(inter_small, r.question ? "YOUR AGENT ASKED" : "REVIEW", CX, CY - 130, MUTED, 2);
+    bool fit = false;
+    uint8_t lines = measureWrapped(inter_title, t.title, reviewChord, CY - 24, 36, 3, &fit);
+    if (!lines) lines = 1;
+    const int16_t top = CY - 12 - (lines - 1) * 18;
+    txtWrappedFn(inter_title, t.title, reviewChord, top, 36, MUTED, 3);
+    txtCenter(inter_small, DONE[r.handled], CX, CY + 120, s.accent, 1);
     return;
   }
   char label[48];
   if (s.reviewN > 1) snprintf(label, sizeof(label), "%s %u OF %u", r.question ? "ASKS" : "REVIEW", sel + 1, s.reviewN);
   else strlcpy(label, r.question ? "YOUR AGENT ASKS" : "REVIEW REQUESTED", sizeof(label));
-  txtCenter(inter_small, label, CX, CY - 122, MUTED, 2);
+  txtCenter(inter_small, label, CX, CY - 160, MUTED, 2);
   const int8_t pick = r.question ? ui.pick : ui.pick < 0 ? 0 : ui.pick;
+  const int16_t choicesTop = rowsTop(r);
   if (r.question) {
     const char *next;
     int16_t xl;
-    const uint16_t len = txtFitLine(inter_small, t.title, innerChord(CY - 100, &xl) - 10, &next);
+    const uint16_t len = txtFitLine(inter_small, t.title, reviewChord(CY - 134, &xl) - 12, &next);
     char line[112];
     strlcpy(line, t.title, len + 1u < sizeof(line) ? len + 1u : sizeof(line));
     if (*next) strlcat(line, "\xE2\x80\xA6", sizeof(line));
-    txtCenter(inter_small, line, CX, CY - 100, HINT);
-    const int16_t room = (rowsTop(r) - 10 - (CY - 92)) / 24;
-    txtWrappedFn(inter_body, r.note[0] ? r.note : t.title, innerChord, CY - 72, 24, INK, room > 0 ? room : 1);
+    txtCenter(inter_small, line, CX, CY - 134, HINT);
+
+    const char *q = r.note[0] ? r.note : t.title;
+    const int16_t contentTop = CY - 114;
+    const int16_t contentBot = choicesTop - 14;
+    const int16_t availH = contentBot - contentTop;
+    const uint8_t maxTitleLines = availH >= 34 ? (uint8_t)(availH / 34 < 3 ? availH / 34 : 3) : 0;
+    bool titleFits = false;
+    uint8_t titleLines = maxTitleLines
+                             ? measureWrapped(inter_title, q, reviewChord, contentTop, 34, maxTitleLines, &titleFits)
+                             : 0;
+    if (titleFits && titleLines >= 1) {
+      const int16_t startY = (contentTop + contentBot) / 2 - (titleLines - 1) * 17 + 11;
+      txtWrappedFn(inter_title, q, reviewChord, startY, 34, INK, titleLines);
+    } else {
+      uint8_t maxBody = availH >= 25 ? (uint8_t)(availH / 25) : 1;
+      if (maxBody > 6) maxBody = 6;
+      bool bodyFits = false;
+      uint8_t bodyLines = measureWrapped(inter_body, q, reviewChord, contentTop, 25, maxBody, &bodyFits);
+      (void)bodyFits;
+      if (!bodyLines) bodyLines = 1;
+      const int16_t startY = (contentTop + contentBot) / 2 - (bodyLines - 1) * 12 + 7;
+      txtWrappedFn(inter_body, q, reviewChord, startY, 25, INK, maxBody);
+    }
   } else {
-    txtWrappedFn(inter_title, t.title, innerChord, CY - 84, 34, INK, 2);
-    txtWrappedFn(inter_small, r.note[0] ? r.note : "Ready for review", innerChord, CY - 22, 18, MUTED, 3);
+    bool titleFit = false;
+    uint8_t titleLines = measureWrapped(inter_title, t.title, reviewChord, CY - 104, 34, 2, &titleFit);
+    (void)titleFit;
+    if (!titleLines) titleLines = 1;
+    const int16_t titleY = (titleLines == 1) ? CY - 90 : CY - 104;
+    txtWrappedFn(inter_title, t.title, reviewChord, titleY, 34, INK, 2);
+
+    const char *note = r.note[0] ? r.note : "Ready for review";
+    const int16_t noteTop = titleY + titleLines * 34 + 8;
+    const int16_t noteAvail = choicesTop - 14 - noteTop;
+    const uint8_t maxBody = noteAvail >= 25 ? (uint8_t)(noteAvail / 25) : 1;
+    bool bodyFits = false;
+    measureWrapped(inter_body, note, reviewChord, noteTop, 25, maxBody, &bodyFits);
+    if (bodyFits || maxBody < 2) {
+      txtWrappedFn(inter_body, note, reviewChord, noteTop, 25, MUTED, maxBody);
+    } else {
+      txtWrappedFn(inter_small, note, reviewChord, noteTop, 19, MUTED, 5);
+    }
   }
   drawChoices(s, r, pick, ui.hold);
   const char *hint = ui.hold > 0 ? "Keep holding"
@@ -1555,7 +1710,7 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
                      : r.question ? "Hold to answer"
                      : pick == 0  ? "Hold to accept"
                                   : "Hold to send back";
-  txtCenter(inter_small, hint, CX, CY + 128, ui.hold > 0 ? s.accent : HINT, 1);
+  txtCenter(inter_small, hint, CX, CY + 172, ui.hold > 0 ? s.accent : HINT, 1);
 }
 
 // Today cleared: the app's `.burst` (CommitMotion.swift BurstFlourish). A ring
@@ -1912,7 +2067,7 @@ static void softenMiddle(const Snapshot &s, const UiState &ui, uint32_t ms) {
   if (!at || ms - at >= SOFT_MS) return;
   const uint8_t keep = (uint8_t)(255 * (ms - at) / SOFT_MS);
   uint16_t *fb = gfx->fb();
-  const int16_t r = (int16_t)PROG_IN - 4;
+  const int16_t r = (ui.view == VIEW_REVIEW) ? ((int16_t)THIN_IN - 4) : ((int16_t)PROG_IN - 4);
   for (int16_t y = CY - r; y <= CY + r; y++) {
     const int16_t half = (int16_t)sqrtf((float)r * r - (y - CY) * (y - CY));
     uint16_t *row = fb + (uint32_t)y * SCR_W;

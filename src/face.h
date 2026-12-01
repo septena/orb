@@ -61,6 +61,7 @@ void faceDraw(const Snapshot &s, const UiState &ui, uint32_t ms);
 // Touch geometry, in the coordinates the face draws in.
 float faceRadius(int16_t x, int16_t y);
 bool faceInRing(int16_t x, int16_t y);
+bool faceInReviewRim(int16_t x, int16_t y);
 bool faceInCenter(int16_t x, int16_t y);
 // The segment of an n-segment ring nearest the touch's angle, or -1.
 int16_t faceSegmentAt(uint8_t n, int16_t x, int16_t y);

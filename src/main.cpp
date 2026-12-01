@@ -544,8 +544,13 @@ static void handleInput(const InputFrame &in, uint32_t ms) {
 
   const uint8_t n = ringCount();
   int16_t &sel = selection();
+  const int8_t reviewRow = (ui.view == VIEW_REVIEW && n && !snap.review[ui.reviewSel].t.done)
+                               ? faceChoiceAt(snap.review[ui.reviewSel], in.x, in.y)
+                               : -1;
+  const bool inRim = (ui.view == VIEW_REVIEW) ? (n > 1 && reviewRow < 0 && faceInReviewRim(in.x, in.y))
+                                              : (faceInRing(in.x, in.y) && n);
 
-  if (in.touchBegan && faceInRing(in.x, in.y) && n) {
+  if (in.touchBegan && inRim) {
     endCard();
     endWhisper();
     ui.doMenu = false;
@@ -568,12 +573,13 @@ static void handleInput(const InputFrame &in, uint32_t ms) {
     return;
   }
 
-  if (in.touchBegan && ui.view == VIEW_REVIEW && n && !snap.review[ui.reviewSel].t.done) {
-    const int8_t row = faceChoiceAt(snap.review[ui.reviewSel], in.x, in.y);
-    if (row >= 0) ui.pick = row;
-  }
+  if (in.touchBegan && reviewRow >= 0) ui.pick = reviewRow;
 
-  if (in.touchBegan) holdArmed = faceInCenter(in.x, in.y) && canHoldNow();
+  if (in.touchBegan) {
+    const bool inHoldZone = (ui.view == VIEW_REVIEW) ? (reviewRow >= 0 || !faceInReviewRim(in.x, in.y))
+                                                     : faceInCenter(in.x, in.y);
+    holdArmed = inHoldZone && canHoldNow();
+  }
   if (holdArmed && in.touchDown) {
     ui.hold = (float)in.holdMs / HOLD_COMPLETE_MS;
     if (ui.hold >= 1) {
