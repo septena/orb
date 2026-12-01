@@ -72,6 +72,43 @@ changes only the count, and nothing that is added or done shows a card.
 - **When.** Idle Today ring only, and not at night. Otherwise the ring just has
   the new slot.
 
+## Rules for O6 and O7: voice
+
+septena ADR 0035 and `COMPANION_DEVICES_SPEC.md` §5 decide the privacy side.
+These rules decide the firmware side.
+
+- **Bring-up first (`#11`).** Microphones only. No speaker, no network. Read the
+  schematic net by net and settle the master clock (16 or 42) and DI (10 or 8)
+  first. Diff the audio pins against the known-good map. Check for overlap with
+  I2C, power, touch and the strapping pins GPIO45 and 46. Do it on a spare
+  board if one exists. Done when serial shows a level meter that follows a
+  voice, and the Today face still runs.
+- **Hold to record.** Samples are taken only while a deliberate hold is down.
+  A touch that began before the screen changed does not start a recording. No
+  wake word. No fixed-command mode.
+- **Visible.** The whole screen shows that the mic is on, with the elapsed
+  time. The ring does not show Today during a recording.
+- **Limits.** 16 kHz, 16-bit, mono, PSRAM only. Stop at 20 seconds. A hold
+  shorter than 0.5 seconds is a cancel. The firmware trims silence at the start
+  and end and removes the DC offset. The gain is fixed.
+- **Upload.** Open the TLS connection when the hold starts. Send one
+  `POST /v1/voice/transcribe` when the hold ends. Free the buffer when the
+  request ends, whatever the result.
+- **Confirm.** The orb shows the text and the language. A hold accepts. A tap or
+  8 seconds of silence cancels. Nothing is written before an accept. Accept
+  creates one task in the Inbox (`#12`). Inbox stays a band on Today and never
+  a screen of its own.
+- **Answer (`#13`).** The same flow, with the text sent as the free-text
+  answer to a question, or as the note on a send-back.
+- **Failure.** No Wi-Fi, a 4xx or a timeout: say so in one line, keep nothing,
+  go back to the face. Voice off for the account: the hold does nothing and the
+  orb says "Turn on voice in Septena". Never retry with the old audio.
+- **Night.** No change. The user starts a recording, so night rules do not apply.
+- **No stored audio.** Not in flash, not in NVS, not in a log line. Logs say
+  duration and result only.
+- **Blocked by.** CD4 (`septena#426`), CD2 (`#358`), the ADR 0009 price decision
+  and the provider-terms check.
+
 ## Voice: what the hardware check found
 
 Read from the vendor schematic and example, not from a running board:
