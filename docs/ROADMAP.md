@@ -72,6 +72,28 @@ changes only the count, and nothing that is added or done shows a card.
 - **When.** Idle Today ring only, and not at night. Otherwise the ring just has
   the new slot.
 
+## Rules for suggestions
+
+A suggestion is a task an agent added that waits in the Inbox for you to
+accept it (septena ADR 0038, 0039). The app draws its box dashed
+(`registry/tokens.json` `checkbox.proposalDash` / `proposalGap`).
+
+- **What.** One soft glow swells out of the glass and settles (1.4 s), then
+  the dashed box, "SUGGESTED BY <agent>" and the title, for the same time as
+  the ghost check. Not the completion motion and not the "ADDED" plus box.
+- **On the ring.** The suggestion's slot keeps a dashed outline until it is
+  accepted or leaves the Inbox. The orb takes the dash pair as multiples of
+  its stroke width (2 on, 1 off) so it reads across the desk.
+- **Which tasks.** The server's `proposal` flag on `todayItems` when it sends
+  one. Until then the orb's guess: an open Inbox task that an agent added in
+  the last 24 hours (the `added` events). The guess cannot see an accept that
+  leaves the task unfiled in the Inbox, and forgets a suggestion after a
+  restart once its event is older than 24 hours.
+- **Once.** One pulse per poll: several suggestions show the newest and
+  "and N more". A task is announced once, also when an edit or an accept
+  sends its `added` event again. The first good list after a boot shows
+  nothing. Night and Do: only the ring changes, as for every arrival.
+
 ## Voice: what the hardware check found
 
 Read from the vendor schematic and example, not from a running board:

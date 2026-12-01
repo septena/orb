@@ -53,6 +53,7 @@ second phone and not a notification lamp.
 | An agent finishes or asks | One pulse, the title and the note; you hold to accept or tap an answer |
 | A thought | Hold, say it, see the words, accept; it is in the Inbox |
 | Added by you or an agent | The ring opens a new slot and names the task and who added it |
+| An agent suggests a task | One soft glow, then the suggestion with the app's dashed box; its slot stays dashed until you accept it |
 | Done or let go elsewhere | Done fills its slot; Let go softly dissolves its slot; both are named for 3 s |
 | Evening wrap-up window | Center shifts gently toward what got done today (Done-first) |
 | Today cleared | The burst (3 or more done today), after the last task's own DONE moment, then a settled summary of what moved |

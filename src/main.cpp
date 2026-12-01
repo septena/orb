@@ -390,6 +390,7 @@ static void showArrivals(uint32_t ms, bool touching, bool night) {
     strlcpy(ui.addTitle, snap.addedNew.title, sizeof(ui.addTitle));
     strlcpy(ui.addWho, snap.addedNew.who, sizeof(ui.addWho));
     ui.addN = snap.addedNew.n;
+    ui.addProposal = snap.addedNew.proposal;
     ui.addAt = ms ? ms : 1;
   }
 }
