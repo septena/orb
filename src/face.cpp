@@ -2020,8 +2020,8 @@ static void drawBoot(const char *status, const char *foot, uint16_t accent, uint
   drawShadedCheck(x0, y0, x1, y1, x2, y2, checkRad, brandLive);
 
   // 4. Whisper-quiet status tucked cleanly inside the lower dial cavity.
-  if (status && status[0]) txtCenter(inter_body, status, CX, CY + 102, MUTED);
-  if (foot && foot[0]) txtCenter(inter_small, foot, CX, CY + 126, HINT, 1);
+  if (status && status[0]) txtCenter(inter_body, status, CX, CY + 102, rgb(0x52, 0x50, 0x4B));
+  if (foot && foot[0]) txtCenter(inter_small, foot, CX, CY + 126, rgb(0x38, 0x37, 0x34), 1);
 }
 
 bool faceMoving(const UiState &ui, uint32_t ms) {

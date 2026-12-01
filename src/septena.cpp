@@ -623,9 +623,9 @@ static bool fetchSnapshot() {
   static bool eventBaseline = false;
   static uint32_t lastEventRev = 0;
 
-  String path = "/v1/companion/snapshot?include=week";
+  String path = "/v1/companion/snapshot";
   if (eventBaseline && lastEventRev > 0) {
-    path += "&sinceRev=" + String(lastEventRev);
+    path += "?sinceRev=" + String(lastEventRev);
   }
 
   String newEtag;
@@ -740,6 +740,25 @@ static bool fetchSnapshot() {
   lastEventRev = maxEvRev;
 
   xSemaphoreTake(lock, portMAX_DELAY);
+
+  // Prune doneList to completions still in flight in pending[], so tasks
+  // un-completed on another device immediately reopen from the server.
+  uint8_t keepDone = 0;
+  for (uint8_t i = 0; i < doneCount; i++) {
+    bool inFlight = false;
+    for (uint8_t j = 0; j < pendingCount; j++) {
+      if ((pending[j].verb == V_COMPLETE || pending[j].verb == V_ACCEPT) &&
+          strcmp(pending[j].id, doneList[i].id) == 0) {
+        inFlight = true;
+        break;
+      }
+    }
+    if (inFlight) {
+      if (keepDone != i) doneList[keepDone] = doneList[i];
+      keepDone++;
+    }
+  }
+  doneCount = keepDone;
 
   // Done = server's done-today list plus completions from this orb still in flight.
   // Open tasks take priority within the 36-tile ring cap so completed tasks never

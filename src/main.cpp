@@ -251,7 +251,13 @@ static void takeSnapshot() {
         if (!t.done && grows < 6) strlcpy(ui.growIds[grows++], t.id, 16);
         continue;
       }
-      if (!t.done || prevDone[was]) continue;
+      if (!t.done) {
+        if (prevDone[was]) {
+          for (uint8_t k = 0; k < 8; k++) if (strcmp(localDone[k], t.id) == 0) localDone[k][0] = 0;
+        }
+        continue;
+      }
+      if (prevDone[was]) continue;
       if (fills < 6) strlcpy(ui.fillIds[fills++], t.id, 16);
       if (isLocalDone(t.id)) continue;
       if (!ghosts) strlcpy(ui.ghostTitle, t.title, sizeof(ui.ghostTitle));
