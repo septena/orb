@@ -183,7 +183,7 @@ static OrbTask makeTask(const char *id, const char *title, const char *area,
                         bool done = false, bool inbox = false, bool starred = false,
                         bool stuck = false, bool working = false, bool workedOnToday = false,
                         bool review = false, const char *waitingOn = "",
-                        const char *areaEmoji = "") {
+                        const char *areaEmoji = "", bool proposal = false, uint16_t days = 0) {
   OrbTask t = {};
   strlcpy(t.id, id, sizeof(t.id));
   strlcpy(t.title, title, sizeof(t.title));
@@ -194,11 +194,13 @@ static OrbTask makeTask(const char *id, const char *title, const char *area,
   t.dueState = due;
   t.done = done;
   t.inbox = inbox;
+  t.proposal = proposal;
   t.starred = starred;
   t.stuck = stuck;
   t.working = working;
   t.workedOnToday = workedOnToday;
   t.review = review;
+  t.days = days;
   return t;
 }
 
@@ -225,13 +227,13 @@ static Snapshot makeBaseSnapshot() {
 
   // 14 tasks illustrating Today's exact Area-grouped order (Inbox, then Area clusters, then Done).
   OrbTask list[] = {
-      makeTask("t01", "File studio electricity invoice", "", DUE_NONE, "", false, true),
+      makeTask("t01", "File studio electricity invoice", "", DUE_NONE, "", false, true, false, false, false, false, false, "", "", true, 0),
       makeTask("t02", "Approve snapshot PR", "Septena", DUE_NONE, "", false, false, false, false, false, false, true, "", "☑️"),
       makeTask("t03", "Finalize Q4 hardware BOM", "Septena", DUE_PAST, "2026-11-28", false, false, true, false, false, false, false, "", "☑️"),
-      makeTask("t04", "Draft release notes for 2.4", "Septena", DUE_TODAY, "2026-11-30", false, false, false, false, false, true, false, "", "☑️"),
+      makeTask("t04", "Draft release notes for 2.4", "Septena", DUE_TODAY, "2026-11-30", false, false, false, false, false, false, false, "", "☑️"),
       makeTask("t05", "Refactor ring SDF shader", "Envisioning", DUE_NONE, "", false, false, false, false, true, false, false, "", "🧬"),
       makeTask("t06", "Review prototype enclosure CAD", "Envisioning", DUE_SOON, "2026-12-03", false, false, false, false, false, false, false, "Elena", "🧬"),
-      makeTask("t07", "Renew studio domain", "Admin", DUE_NONE, "", false, false, false, true, false, false, false, "", "🏆"),
+      makeTask("t07", "Renew studio domain", "Admin", DUE_NONE, "", false, false, false, true, false, false, false, "", "🏆", false, 10),
       makeTask("t08", "Upload Q4 expense receipts", "Admin", DUE_SOON, "2026-12-04", false, false, true, false, false, false, false, "", "🏆"),
       makeTask("t09", "Book December train tickets", "Travel", DUE_NONE, "", false, false, false, false, false, false, false, "", "💺"),
       makeTask("t10", "Morning inbox triage", "Admin", DUE_NONE, "", true, false, false, false, false, false, false, "", "🏆"),

@@ -35,6 +35,7 @@ struct OrbTask {
   uint16_t days;        // days carried over on Today
   DueState dueState;    // server-decided deadline state
   bool inbox;
+  bool proposal;
   bool starred;
   bool stuck;           // server-decided aging/deferral state
   bool working;         // an agent currently holds a live claim

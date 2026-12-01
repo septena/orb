@@ -14,8 +14,8 @@
 
 #include "board_display.h"
 #include "config.h"
-#include "emoji_atlas.h"
 #include "text.h"
+#include "tokens.h"
 
 static constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
   return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
@@ -26,12 +26,10 @@ static const uint16_t MUTED = rgb(0x9A, 0x96, 0x8F);
 static const uint16_t CHECKBOX = rgb(0x82, 0x7F, 0x7A);   // canonical neutral checkbox gray
 static const uint16_t HINT = rgb(0x7A, 0x77, 0x72);       // legible action footer hints
 static const uint16_t FAINT = rgb(0x5E, 0x5C, 0x58);
-static const uint16_t OPEN = rgb(0x4A, 0x49, 0x46);
 static const uint16_t TRACK = rgb(0x2A, 0x2A, 0x28);
-static const uint16_t STUCK = rgb(0xE0, 0xA3, 0x3A);
-// Semantic colors from DESIGN_TOKENS (dark appearance):
-static const uint16_t OVERDUE = rgb(0xFF, 0x7A, 0x73);
-static const uint16_t STARRED = rgb(0xFF, 0xD6, 0x0A);
+// Semantic colors from septena registry/tokens.json (dark appearance):
+static const uint16_t OVERDUE = TOKEN_OVERDUE_RED;
+static const uint16_t STARRED = TOKEN_TODAY_ACCENT;
 
 static const int16_t CX = SCR_W / 2, CY = SCR_H / 2;
 // Bands, in px from the center.
@@ -39,7 +37,7 @@ static const float RING_IN = 179, RING_OUT = 215;       // the task / timer ring
 static const float HOLLOW = 2.6f;                       // open-checkbox outline width
 static const float DUE_IN = 170.5f, DUE_OUT = 174;      // deadline line, just inside the ring
 static const float SEL_IN = 221, SEL_OUT = 226;         // selection mark
-static const float MARK_R = (RING_IN + RING_OUT) / 2, MARK_DOT = 4.5f;
+static const float MARK_R = (RING_IN + RING_OUT) / 2;
 static const float PROG_IN = 150, PROG_OUT = 156;       // hold-to-act progress ring
 static const float THIN_IN = 219.5f, THIN_OUT = 224.5f; // outer rim line for full-screen Review / Asks
 static const float REV_R = 200.0f;                      // full-screen Review content radius inside the thin rim
@@ -164,23 +162,21 @@ static inline uint8_t edgeAlpha(float r, float in, float out) {
   return (uint8_t)(a * 255);
 }
 
-// Color of one Today segment (server-decided flags only; no local thresholds).
-// Mirrors TaskCheckbox.swift + registry/tokens.json:
+// Color of one Today checkbox tile (server-decided flags only; no orb-only rules).
+// Mirrors TaskCheckbox + registry/tokens.json + registry/rules.json:
 // - Done: user's accent filled with crisp checkmark
-// - Due today / Overdue: canonical red (#FF453A) outline (no inner orange dash)
-// - Open: neutral gray outline; aging / Inbox / Waiting on fade softly to FAINT
-// - Review: breathing white; active agent working: calm breathing accent
+// - Open: neutral gray outline, smoothly faded down to fadeMinOpacity over fadeWindowDays
 static uint16_t segColor(const Snapshot &s, const OrbTask &t) {
   if (t.done) return s.accent;
-  if (t.review) return INK;
-  if (t.dueState == DUE_PAST || t.dueState == DUE_TODAY) return OVERDUE;
-  if (t.working) return s.accent;
-  if (t.starred) return STARRED;   // starred: yellow checkbox outline (the area emoji sits inside)
-  if (t.stuck || t.waitingOn[0] || t.inbox) return FAINT;
+  if (t.days >= 1) {
+    const float fill = fminf(1.0f, (float)t.days / (float)TOKEN_FADE_WINDOW_DAYS);
+    const float op = 1.0f - (1.0f - TOKEN_FADE_MIN_OPACITY) * fill;
+    return blend565(BLACK, CHECKBOX, (uint8_t)lroundf(op * 255.0f));
+  }
   return CHECKBOX;
 }
 
-static bool segHollow(const OrbTask &t) { return !t.done && !t.review; }
+static bool segHollow(const OrbTask &t) { return !t.done; }
 
 static void drawStar(float cx, float cy, float r, uint16_t col) {
   float vx[10], vy[10];
@@ -216,119 +212,46 @@ static void drawStar(float cx, float cy, float r, uint16_t col) {
 struct SegStyle {
   uint16_t color;
   bool hollow;          // empty outline (open); otherwise filled
-  float fill;           // hollow only: fill from inner edge, 0..1 (Week, fill anim, #27 workedOnToday)
-  bool breathe;         // Review: white fill breathes
-  bool working;         // #25: active agent claim: calm slow accent breath
-  bool star;            // mark is a star, not a dot
-  uint16_t mark;        // mark color, 0 = none
-  uint16_t due;         // deadline line color, 0 = none
+  bool dashed;          // agent proposal in Inbox: dashed neutral outline
+  bool cornerDot;       // open task with agent work or Review hand-off
+  bool cornerPulse;     // active agent working: calm slow pulse on corner dot
+  uint16_t cornerColor; // corner dot color (s.accent)
+  float fill;           // hollow only: completion fill animation progress, 0..1
+  uint16_t due;         // deadline tick color, 0 = none
   float dueLen;         // share of the slot's width
   bool checked;         // canonical checkmark glyph inside done checkbox tile
-  const char *emoji;    // parent area emoji inside open checkbox tile, or nullptr
 };
 
 static SegStyle styleOf(const Snapshot &s, const OrbTask &t) {
+  const bool hasDot = !t.done && !t.proposal && (t.review || t.working);
+  const bool dueMark = !t.done && (t.dueState == DUE_PAST || t.dueState == DUE_TODAY);
   SegStyle st = {
       segColor(s, t),
       segHollow(t),
-      (!t.done && !t.review && t.workedOnToday) ? 0.24f : 0.0f,  // #27: quiet worked-on mark
-      t.review && !t.done,
-      t.working && !t.done && !t.review,                         // #25: active agent working
-      true,
-      0,
-      0,
-      0,
+      !t.done && t.proposal,
+      hasDot,
+      hasDot && t.working && !t.review,
+      s.accent,
+      0.0f,
+      dueMark ? OVERDUE : (uint16_t)0,
+      dueMark ? 0.55f : 0.0f,
       t.done,
-      (!t.done && !t.review && t.areaEmoji[0]) ? t.areaEmoji : nullptr,
   };
-  // Starred shows as a yellow checkbox outline (segColor), not a star mark.
   return st;
-}
-
-static void drawMark(float mx, float my, bool star, uint16_t c) {
-  if (star) {
-    drawStar(mx, my, 11.5f, BLACK);
-    drawStar(mx, my, 9.0f, c);
-    return;
-  }
-  uint16_t *fb = gfx->fb();
-  for (uint8_t pass = 0; pass < 2; pass++) {
-    const float rad = pass ? MARK_DOT : MARK_DOT + 2.2f;
-    const uint16_t col = pass ? c : BLACK;
-    for (int16_t y = (int16_t)(my - 8); y <= (int16_t)(my + 8); y++)
-      for (int16_t x = (int16_t)(mx - 8); x <= (int16_t)(mx + 8); x++) {
-        const float al = rad + 0.5f - hypotf(x + 0.5f - mx, y + 0.5f - my);
-        if (al <= 0) continue;
-        uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
-        dst = blend565(dst, col, al >= 1 ? 255 : (uint8_t)(al * 255));
-      }
-  }
 }
 
 static float distSeg(float px0, float py0, float ax, float ay, float bx, float by);
 
 // Canonical crisp checkmark inside a completed ring checkbox tile (mirrors TaskCheckbox.swift).
 static uint16_t checkInkFor(uint16_t bg565) {
+  for (uint8_t i = 0; i < TOKEN_FRUIT_ACCENT_COUNT; i++) {
+    if (TOKEN_FRUIT_ACCENTS[i].dark565 == bg565) return TOKEN_FRUIT_ACCENTS[i].checkDark565;
+  }
   const uint32_t r = ((bg565 >> 11) & 0x1F) * 255 / 31;
   const uint32_t g = ((bg565 >> 5) & 0x3F) * 255 / 63;
   const uint32_t b = (bg565 & 0x1F) * 255 / 31;
   const uint32_t lum = (r * 77 + g * 150 + b * 29) >> 8;
   return lum > 185 ? rgb(0x14, 0x15, 0x18) : INK;
-}
-
-static uint32_t emojiHash(const char *s) {
-  uint32_t h = 2166136261u;
-  const uint8_t *p = (const uint8_t *)s;
-  while (*p) {
-    // Strip U+FE0F (VS16: 0xEF 0xB8 0x8F) so text/emoji presentation variants match.
-    if (p[0] == 0xEF && p[1] == 0xB8 && p[2] == 0x8F) { p += 3; continue; }
-    h ^= *p++;
-    h *= 16777619u;
-  }
-  return h;
-}
-
-static const uint8_t *findEmoji(const char *s) {
-  if (!s || !s[0]) return nullptr;
-  const uint32_t h = emojiHash(s);
-  int32_t lo = 0, hi = (int32_t)EMOJI_COUNT - 1;
-  while (lo <= hi) {
-    const int32_t mid = (lo + hi) >> 1;
-    const uint32_t v = EMOJI_HASHES[mid];
-    if (v == h) return EMOJI_DATA + (uint32_t)mid * EMOJI_STRIDE;
-    if (v < h) lo = mid + 1;
-    else hi = mid - 1;
-  }
-  return nullptr;
-}
-
-static void drawEmoji(float mx, float my, const uint8_t *sprite, uint8_t dimKeep) {
-  if (!sprite || dimKeep < 8) return;
-  uint16_t pal[16];
-  pal[0] = 0;
-  for (uint8_t i = 0; i < 15; i++) {
-    uint16_t c = (uint16_t)sprite[i * 2] | ((uint16_t)sprite[i * 2 + 1] << 8);
-    if (dimKeep < 255) c = blend565(BLACK, c, dimKeep);
-    pal[i + 1] = c;
-  }
-  const uint8_t *pix = sprite + 30;
-  uint16_t *fb = gfx->fb();
-  const int16_t x0 = (int16_t)lroundf(mx - EMOJI_SIZE * 0.5f);
-  const int16_t y0 = (int16_t)lroundf(my - EMOJI_SIZE * 0.5f);
-  for (uint8_t y = 0; y < EMOJI_SIZE; y++) {
-    const int16_t dy = y0 + y;
-    if (dy < 0 || dy >= SCR_H) continue;
-    uint16_t *row = fb + (uint32_t)dy * SCR_W;
-    const uint8_t *src = pix + (uint16_t)y * (EMOJI_SIZE / 2);
-    for (uint8_t xb = 0; xb < EMOJI_SIZE / 2; xb++) {
-      const uint8_t packed = src[xb];
-      const uint8_t c0 = packed & 0x0F;
-      const uint8_t c1 = packed >> 4;
-      const int16_t dx0 = x0 + xb * 2;
-      if (c0 && dx0 >= 0 && dx0 < SCR_W) row[dx0] = pal[c0];
-      if (c1 && dx0 + 1 >= 0 && dx0 + 1 < SCR_W) row[dx0 + 1] = pal[c1];
-    }
-  }
 }
 
 static void drawSlotCheck(float mx, float my, float sc, uint16_t col) {
@@ -371,15 +294,12 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
                                         ? (uint8_t)(255 - (uint16_t)hlAlpha * (255 - 100) / 255)
                                         : 255;
   uint16_t colors[MAX_TASKS];
-  const float breath = 0.6f + 0.4f * (0.5f + 0.5f * sinf(ms / 600.0f));
-  const float workBreath = 0.48f + 0.52f * (0.5f + 0.5f * sinf(ms / 1100.0f));
   for (uint8_t i = 0; i < n; i++) {
     uint16_t c = st[i].color;
-    if (st[i].breathe) c = blend565(BLACK, c, (uint8_t)(breath * 200));
-    else if (st[i].working) c = blend565(BLACK, c, (uint8_t)(workBreath * 255));
     if (focus >= 0 && i != focus) c = blend565(BLACK, c, dimKeep);
     colors[i] = c;
   }
+  const float cornerPulse = 0.58f + 0.42f * (0.5f + 0.5f * sinf(ms / 1100.0f));
   const uint16_t progAng = (uint16_t)(fminf(progress > 0 ? progress : 0, 0.9999f) * 65536.0f);
   float a0[MAX_TASKS], a1[MAX_TASKS];
   layout(n, a0, a1);
@@ -396,8 +316,10 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
       const float arc = 2 * (float)M_PI * r;
       const float segMid = (a0[seg] + a1[seg]) * 0.5f;
       const float hs = (a1[seg] - a0[seg]) * 0.5f * arc;
-      const float dr = fabsf(r - rMid);
-      const float ds = fabsf(turn - segMid) * arc;
+      const float rOff = r - rMid;
+      const float sOff = (turn - segMid) * arc;
+      const float dr = fabsf(rOff);
+      const float ds = fabsf(sOff);
       // Canonical checkbox corner radius: 25% of the shorter box side (0.5 * half-side).
       const float minH = hr < hs ? hr : hs;
       const float cr = fminf(7.5f, minH * 0.5f);
@@ -412,6 +334,45 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
       if (st[seg].hollow) {
         const float inner = fminf(1.0f, fmaxf(0.0f, d + hollowW + 0.5f));
         al = outer < inner ? outer : inner;
+        if (al > 0.0f && st[seg].dashed && st[seg].fill <= 0.0f) {
+          const float sx = hs - cr;
+          const float sy = hr - cr;
+          const float qtr = 0.5f * (float)M_PI * cr;
+          const float perimTotal = 4.0f * (sx + sy) + 2.0f * (float)M_PI * cr;
+          float pLen = 0.0f;
+          if (rOff >= 0.0f && ds <= sx) {
+            pLen = sOff + sx;
+          } else if (sOff > sx && rOff > sy) {
+            pLen = 2.0f * sx + cr * atan2f(sOff - sx, rOff - sy);
+          } else if (sOff >= 0.0f && dr <= sy) {
+            pLen = 2.0f * sx + qtr + (sy - rOff);
+          } else if (sOff > sx && rOff < -sy) {
+            pLen = 2.0f * sx + qtr + 2.0f * sy + cr * atan2f(-sy - rOff, sOff - sx);
+          } else if (rOff < 0.0f && ds <= sx) {
+            pLen = 2.0f * sx + 2.0f * qtr + 2.0f * sy + (sx - sOff);
+          } else if (sOff < -sx && rOff < -sy) {
+            pLen = 4.0f * sx + 2.0f * qtr + 2.0f * sy + cr * atan2f(-sx - sOff, -sy - rOff);
+          } else if (sOff < 0.0f && dr <= sy) {
+            pLen = 4.0f * sx + 3.0f * qtr + 2.0f * sy + (rOff + sy);
+          } else {
+            pLen = 4.0f * sx + 3.0f * qtr + 4.0f * sy + cr * atan2f(rOff - sy, -sx - sOff);
+          }
+          const float targetPitch = hollowW * (TOKEN_CHECKBOX_PROPOSAL_DASH + TOKEN_CHECKBOX_PROPOSAL_GAP) * 1.45f;
+          int dashN = (int)lroundf(perimTotal / targetPitch);
+          if (dashN < 4) dashN = 4;
+          const float period = perimTotal / (float)dashN;
+          const float dashRatio = TOKEN_CHECKBOX_PROPOSAL_DASH /
+                                  (TOKEN_CHECKBOX_PROPOSAL_DASH + TOKEN_CHECKBOX_PROPOSAL_GAP);
+          const float dashOn = period * dashRatio;
+          const float phase = fmodf(pLen + 0.5f * dashOn, period);
+          float dDash = 0.0f;
+          if (phase > dashOn) {
+            const float dStart = period - phase;
+            const float dEnd = phase - dashOn;
+            dDash = dStart < dEnd ? dStart : dEnd;
+          }
+          al *= fminf(1.0f, fmaxf(0.0f, 0.55f - dDash));
+        }
         if (st[seg].fill > 0) {
           const float top = RING_IN + st[seg].fill * (RING_OUT - RING_IN);
           const float fillA = fminf(1.0f, fmaxf(0.0f, top - r + 0.5f));
@@ -463,30 +424,32 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
         drawSlotCheck(mx, my, sc, ink);
       }
     }
-    const uint8_t *em = (!st[i].checked && st[i].hollow && st[i].emoji && slotWpx >= 22.0f)
-                            ? findEmoji(st[i].emoji)
-                            : nullptr;
-    if (em) {
-      uint8_t edim = (focus >= 0) ? (i == focus ? 255 : (uint8_t)((uint16_t)dimKeep * 200 / 255)) : 205;
-      if (st[i].color == FAINT && !(focus >= 0 && i == focus)) edim = (uint8_t)((uint16_t)edim * 205 / 255);
-      if (st[i].mark && st[i].star && slotWpx >= 42.0f) {
-        // Show area emoji and star side by side along the tile tangent.
-        const float tx = stCos, ty = stSin;
-        drawEmoji(mx - tx * 10.5f, my - ty * 10.5f, em, edim);
-        uint16_t c = st[i].mark;
-        if (focus >= 0 && i != focus) c = blend565(BLACK, c, metaDimKeep);
-        drawStar(mx + tx * 11.5f, my + ty * 11.5f, 9.0f, BLACK);
-        drawStar(mx + tx * 11.5f, my + ty * 11.5f, 7.2f, c);
-        continue;
-      } else if (!st[i].mark) {
-        drawEmoji(mx, my, em, edim);
-        continue;
+    if (st[i].cornerDot && st[i].hollow) {
+      const float rDot = RING_OUT - 1.5f;
+      const float tDot = a1[i] * 2.0f * (float)M_PI - 1.5f / rDot;
+      const float dx = CX + sinf(tDot) * rDot;
+      const float dy = CY - cosf(tDot) * rDot;
+      const float dotR = n > 24 ? 3.6f : 4.5f;
+      const float haloR = dotR + 2.2f;
+      uint16_t dc = st[i].cornerColor;
+      if (st[i].cornerPulse) dc = blend565(BLACK, dc, (uint8_t)lroundf(cornerPulse * 255.0f));
+      if (focus >= 0 && i != focus) dc = blend565(BLACK, dc, metaDimKeep);
+      for (uint8_t pass = 0; pass < 2; pass++) {
+        const float rad = pass ? dotR : haloR;
+        const uint16_t col = pass ? dc : BLACK;
+        const int16_t reach = (int16_t)ceilf(rad + 1.0f);
+        for (int16_t y = (int16_t)dy - reach; y <= (int16_t)dy + reach; y++) {
+          if (y < 0 || y >= SCR_H) continue;
+          for (int16_t x = (int16_t)dx - reach; x <= (int16_t)dx + reach; x++) {
+            if (x < 0 || x >= SCR_W) continue;
+            const float al = rad + 0.5f - hypotf(x + 0.5f - dx, y + 0.5f - dy);
+            if (al <= 0.0f) continue;
+            uint16_t &dst = fb[(uint32_t)y * SCR_W + x];
+            dst = blend565(dst, col, al >= 1.0f ? 255 : (uint8_t)(al * 255.0f));
+          }
+        }
       }
     }
-    if (!st[i].mark) continue;
-    uint16_t c = st[i].mark;
-    if (focus >= 0 && i != focus) c = blend565(BLACK, c, metaDimKeep);
-    drawMark(mx, my, st[i].star, c);
   }
 }
 
@@ -1353,9 +1316,6 @@ static void drawHome(const Snapshot &s, const UiState &ui, uint32_t ms) {
     } else if (wt.dueState == DUE_TODAY) {
       strlcpy(subLine, "Due today", sizeof(subLine));
       subCol = OVERDUE;
-    } else if (wt.workedOnToday) {
-      strlcpy(subLine, "Worked on today", sizeof(subLine));
-      subCol = s.accent;
     }
     if (subLine[0]) {
       txtCenter(inter_body, subLine, CX, CY + 78, blend565(BLACK, subCol, wa));
@@ -1487,12 +1447,11 @@ static void drawTask(const Snapshot &s, const UiState &ui, uint32_t ms) {
   char when[16] = "";
   if (t.deadline[0]) shortDate(t.deadline, when, sizeof(when));
   if (t.done) { strlcpy(meta, "Done", sizeof(meta)); mcol = s.accent; }
-  else if (t.review) { strlcpy(meta, "Ready for review", sizeof(meta)); mcol = INK; }
+  else if (t.review) { strlcpy(meta, "Ready for review", sizeof(meta)); mcol = s.accent; }
   else if (t.working) { strlcpy(meta, "Agent working", sizeof(meta)); mcol = s.accent; }
   else if (t.waitingOn[0]) { snprintf(meta, sizeof(meta), "Waiting on %s", t.waitingOn); mcol = MUTED; }
   else if (t.dueState == DUE_PAST) { snprintf(meta, sizeof(meta), "Overdue (%s)", when); mcol = OVERDUE; }
   else if (t.dueState == DUE_TODAY) { strlcpy(meta, "Due today", sizeof(meta)); mcol = OVERDUE; }
-  else if (t.workedOnToday) { strlcpy(meta, "Worked on today", sizeof(meta)); mcol = s.accent; }
   else if (t.dueState == DUE_SOON && !t.stuck) {
     char day[24];
     dayName(t.deadline, day, sizeof(day));
@@ -1555,7 +1514,7 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
   SegStyle st[MAX_REVIEW];
   for (uint8_t i = 0; i < s.reviewN; i++) {
     const OrbTask &t = s.review[i].t;
-    st[i] = {t.done ? s.accent : INK, false, 0, !t.done, false, false, 0, 0, 0, t.done};
+    st[i] = {t.done ? s.accent : INK, false, false, false, false, s.accent, 0.0f, 0, 0.0f, t.done};
   }
   const int16_t sel = ui.reviewSel >= 0 && ui.reviewSel < s.reviewN ? ui.reviewSel : 0;
   const OrbTask &t = s.review[sel].t;

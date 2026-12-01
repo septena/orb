@@ -7,8 +7,8 @@ a round 466×466 display you can buy off the shelf, and talks to your account ov
 Wi-Fi. Each task is a tile on a ring. You see what is open, what you finished, and
 when an agent waits for you in Review.
 
-The firmware is free and MIT licensed. The orb signs in like any other device on
-your account and costs nothing extra.
+The firmware is free and MIT licensed. The orb connects as a companion device on
+your account without taking a sync device slot.
 
 <p align="center">
   <img src="docs/screens/today.png" alt="Today face" width="210" />
@@ -22,17 +22,16 @@ One rounded checkbox tile per task on Today, in the app's order (Inbox first).
 It works like an advent calendar: each task keeps its slot all day, and a
 completed task fills solid in your accent rather than leaving the ring.
 
-| Ring segment | Means |
+| Ring tile | Means |
 | --- | --- |
 | neutral gray, hollow rounded box | open Today task |
-| red, hollow rounded box | due today or overdue (matches the app's red deadline alert) |
+| neutral gray, dashed rounded box | agent proposal in the Inbox (unratified) |
+| hollow box + accent corner dot | agent working, or waits for you in Review |
+| hollow box + red inner tick | due today or overdue (canonical dark-mode `overdueRedDark`) |
+| fading gray outline | aging on Today (smoothly fades to `fadeMinOpacity` over 14 days) |
 | your accent, checked rounded box (`✓`) | done today (on any device) |
-| neutral gray, hollow + inner fill | open task worked on today (stopped `Do` session) |
-| faint gray, hollow | Inbox, delegated (`Waiting on <person>`), or aging (fades quietly like the app) |
-| your accent, hollow & breathing | an agent currently holds a live claim (`Working`) |
-| white, solid & breathing | waits in Review (an agent handed work back or asked) |
 
-A yellow **star** marks a starred task. The accent comes from your Septena account (`Settings ▸ Display`). Under **Colorful** (the default), it is Persimmon (`#FF7738`).
+Tasks stay grouped by area with clean angular gaps separating Inbox and each Area. Selecting or whispering a task shows its **Area** and a gold **star** (`#F5C721`) in the center. The accent follows your Septena account (`Settings ▸ Display`), defaulting to Colorful.
 
 ### Home face states
 
@@ -57,7 +56,7 @@ A yellow **star** marks a starred task. The accent comes from your Septena accou
   during active `Do`, Evening Done-first, Quiet hours, or within 60 s of a
   touch), the center does a silent 700 ms cross-fade (no radial wave) to surface
   one actionable open task for 25 s. It cycles through starred → overdue →
-  due today → worked-on → open Today tasks while skipping `Waiting on`. The rest
+  due today → open Today tasks while skipping `Waiting on`. The rest
   of the ring fades calmly into the background while the highlighted task gleams
   with an outer white arc; tap the center to open it straight into `Task` / `Do`.
 - **Evening Done-first:** From your account's `dailyReviewTime` (default
@@ -100,13 +99,12 @@ tokens (`src/motion.h`):
 
 ## Screens
 
-`BOOT` steps through three screens (pager dots at the bottom). Left alone for
-20 s, any screen returns to Today.
+`BOOT` (right button) cancels back home when a card or task is open, or toggles
+between Today and Review. Left alone for 20 s, any screen returns to Today.
 
 <table>
   <tr>
     <td align="center"><img src="docs/screens/task.png" alt="Selected task" width="185" /><br /><strong>Selected task</strong></td>
-    <td align="center"><img src="docs/screens/week.png" alt="Week ahead" width="185" /><br /><strong>Week ahead</strong></td>
     <td align="center"><img src="docs/screens/review.png" alt="Review screen" width="185" /><br /><strong>Review &amp; questions</strong></td>
   </tr>
 </table>
@@ -114,8 +112,7 @@ tokens (`src/motion.h`):
 | Screen | Shows | Hold the middle (or `BOOT`) |
 | --- | --- | --- |
 | **Today** | Ring of today's tasks, or the active `Do` session | Finish the selected open task (or active `Do`) |
-| **Task** (tap center or ring) | Highlighted slot with area, title, deadline, or `Waiting on <person>` | Finish (or accept if in Review); tap center to start `Do` |
-| **Week ahead** | Seven rounded boxes from tomorrow scaled by load (white dot on a deadline); compact header + up to 6 tasks across the wide center | none |
+| **Task** (tap center or ring) | Highlighted slot with area, star, title, deadline, or `Waiting on <person>` | Finish (or accept if in Review); tap center to start `Do` |
 | **Review** | Open agent questions (up to 4 options) and hand-offs (`Accept` / `Send back`) | Confirm the chosen row |
 
 ## Boot, setup & connection states
@@ -140,14 +137,14 @@ tokens (`src/motion.h`):
 
 | Input | Action |
 | --- | --- |
-| Touch or slide along the ring | Inspect the task or day under your finger |
-| Swipe across the middle | Next / previous task, day, or review item |
+| Touch or slide along the ring | Inspect the task under your finger |
+| Swipe across the middle | Next / previous task or review item |
 | Tap the middle of Today | Open the first open task; during active `Do`, open `Stop for now` / `Keep going` |
 | Tap the middle of an open task | Start a server-synced `Do` session |
 | Touch a row in Review | Select an option (`Accept`, `Send back`, or a question answer) |
-| `BOOT` | Next screen (`Today` → `Week ahead` → `Review`) |
-| Hold `BOOT` | Same as holding the middle; when idle on a screen with nothing to act on, 5 s opens Wi-Fi setup |
-| `PWR` | Return to Today; on Today, force an immediate refresh |
+| `PWR` (left) | Step through undone Today tasks or unhandled Review items one by one |
+| `BOOT` (right) | Back to Today home if an item/menu is open, otherwise toggle `Today ↔ Review` |
+| Hold `BOOT` (right) | Same as holding the middle; when idle with nothing to act on, 5 s opens Wi-Fi setup |
 
 Design background: [docs/PRODUCT.md](docs/PRODUCT.md). Roadmap:
 [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -158,7 +155,7 @@ The orb talks to `api.septena.app` (or a self-hosted server saved in NVS under
 namespace `septena`, key `host`) over TLS using the open Companion Snapshot API:
 
 - **`GET /v1/companion/snapshot`** with `If-None-Match` (`ETag` / `304 Not Modified`)
-  delivers Today, Week ahead, active `Do`, agent attention items, typed witness
+  delivers Today, active `Do`, agent attention items, typed witness
   events (`done`, `let_go`, `added`), and account preferences (`accent`,
   `posixTz`, `dailyReviewTime`, `quietHours`) in a single call.
 - **`/v1/tasks/live`** WebSocket triggers immediate refreshes on changes (polling
@@ -177,7 +174,7 @@ Needs [PlatformIO](https://platformio.org/):
 pio run -t upload
 ```
 
-Regenerate fonts (Inter, SIL OFL 1.1), motion tokens, icon, and TLS roots:
+Regenerate fonts (Inter, SIL OFL 1.1), motion and visual tokens (`src/motion.h`, `src/tokens.h`), icon, and TLS roots:
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install pillow

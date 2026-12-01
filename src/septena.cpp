@@ -536,6 +536,7 @@ static void fillTodayItem(OrbTask &t, JsonObject o) {
   t.done = strcmp(o["status"] | "open", "done") == 0;
   t.starred = o["starred"] | false;
   t.inbox = (o["inbox"] | false) || (!t.done && !t.area[0]);
+  t.proposal = o["proposal"] | false;
   t.stuck = o["stuck"] | false;
   t.working = o["working"] | false;
   t.workedOnToday = o["workedOnToday"] | false;
