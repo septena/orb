@@ -62,3 +62,12 @@ reads the app's motion tokens, `../septena/registry/tokens.json` (or
 day-cleared burst are the app's (septena `docs/DesignSpec.md` §9, "One
 completion motion, every surface"). Never type a motion number in `face.cpp`:
 change the app's tokens and rerun the script.
+
+## Row anatomy
+
+A Today tile is the orb's task row. It draws the checkbox from the app's
+`registry/surfaces.json` `taskRow.box` (septena ADR 0068 §5) and nothing
+else: no pulse, ring or mark the app does not draw. Tag each draw site in
+`face.cpp` with `row-mark: <id>`. `scripts/check-row-anatomy.sh` runs the
+app's `scripts/lint-row-anatomy.mjs` against `face.cpp`; run it before a
+flash.

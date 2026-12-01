@@ -213,8 +213,7 @@ struct SegStyle {
   uint16_t color;
   bool hollow;          // empty outline (open); otherwise filled
   bool dashed;          // agent proposal in Inbox: dashed neutral outline
-  bool cornerDot;       // open task with agent work or Review hand-off
-  bool cornerPulse;     // active agent working: calm slow pulse on corner dot
+  bool cornerDot;       // open task with agent work or Review hand-off (registry taskRow.box.unread)
   uint16_t cornerColor; // corner dot color (s.accent)
   float fill;           // hollow only: completion fill animation progress, 0..1
   uint16_t due;         // deadline tick color, 0 = none
@@ -230,7 +229,6 @@ static SegStyle styleOf(const Snapshot &s, const OrbTask &t) {
       segHollow(t),
       !t.done && t.proposal,
       hasDot,
-      hasDot && t.working && !t.review,
       s.accent,
       0.0f,
       dueMark ? OVERDUE : (uint16_t)0,
@@ -299,7 +297,6 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
     if (focus >= 0 && i != focus) c = blend565(BLACK, c, dimKeep);
     colors[i] = c;
   }
-  const float cornerPulse = 0.58f + 0.42f * (0.5f + 0.5f * sinf(ms / 1100.0f));
   const uint16_t progAng = (uint16_t)(fminf(progress > 0 ? progress : 0, 0.9999f) * 65536.0f);
   float a0[MAX_TASKS], a1[MAX_TASKS];
   layout(n, a0, a1);
@@ -334,6 +331,7 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
       if (st[seg].hollow) {
         const float inner = fminf(1.0f, fmaxf(0.0f, d + hollowW + 0.5f));
         al = outer < inner ? outer : inner;
+        // row-mark: taskRow.box.open, taskRow.box.proposal
         if (al > 0.0f && st[seg].dashed && st[seg].fill <= 0.0f) {
           const float sx = hs - cr;
           const float sy = hr - cr;
@@ -373,6 +371,7 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
           }
           al *= fminf(1.0f, fmaxf(0.0f, 0.55f - dDash));
         }
+        // row-mark: taskRow.box.done
         if (st[seg].fill > 0) {
           const float top = RING_IN + st[seg].fill * (RING_OUT - RING_IN);
           const float fillA = fminf(1.0f, fmaxf(0.0f, top - r + 0.5f));
@@ -424,6 +423,8 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
         drawSlotCheck(mx, my, sc, ink);
       }
     }
+    // row-mark: taskRow.box.unread. A still dot, as in the app: it never pulses
+    // or loops (septena registry surfaces.json taskRow.box.dot).
     if (st[i].cornerDot && st[i].hollow) {
       const float rDot = RING_OUT - 1.5f;
       const float tDot = a1[i] * 2.0f * (float)M_PI - 1.5f / rDot;
@@ -432,7 +433,6 @@ static void drawRing(const SegStyle *st, uint8_t n, int16_t sel, float progress,
       const float dotR = n > 24 ? 3.6f : 4.5f;
       const float haloR = dotR + 2.2f;
       uint16_t dc = st[i].cornerColor;
-      if (st[i].cornerPulse) dc = blend565(BLACK, dc, (uint8_t)lroundf(cornerPulse * 255.0f));
       if (focus >= 0 && i != focus) dc = blend565(BLACK, dc, metaDimKeep);
       for (uint8_t pass = 0; pass < 2; pass++) {
         const float rad = pass ? dotR : haloR;
@@ -1745,7 +1745,7 @@ static void drawReview(const Snapshot &s, const UiState &ui, uint32_t ms) {
   SegStyle st[MAX_REVIEW];
   for (uint8_t i = 0; i < s.reviewN; i++) {
     const OrbTask &t = s.review[i].t;
-    st[i] = {t.done ? s.accent : INK, false, false, false, false, s.accent, 0.0f, 0, 0.0f, t.done};
+    st[i] = {t.done ? s.accent : INK, false, false, false, s.accent, 0.0f, 0, 0.0f, t.done};
   }
   const int16_t sel = ui.reviewSel >= 0 && ui.reviewSel < s.reviewN ? ui.reviewSel : 0;
   const OrbTask &t = s.review[sel].t;
