@@ -535,9 +535,17 @@ static bool handleButtons(const InputFrame &in, uint32_t ms) {
       endWhisper();
       ui.doMenu = false;
       if (ui.view == VIEW_TODAY && snap.count > 0) {
-        select(ui.sel < 0 ? 0 : (int16_t)((ui.sel + 1) % snap.count));
+        const uint8_t start = ui.sel < 0 ? 0 : (uint8_t)((ui.sel + 1) % snap.count);
+        for (uint8_t step = 0; step < snap.count; step++) {
+          const uint8_t idx = (uint8_t)((start + step) % snap.count);
+          if (!snap.tasks[idx].done) { select(idx); break; }
+        }
       } else if (ui.view == VIEW_REVIEW && snap.reviewN > 0) {
-        select((int16_t)((ui.reviewSel + 1) % snap.reviewN));
+        const uint8_t start = (uint8_t)((ui.reviewSel + 1) % snap.reviewN);
+        for (uint8_t step = 0; step < snap.reviewN; step++) {
+          const uint8_t idx = (uint8_t)((start + step) % snap.reviewN);
+          if (!snap.review[idx].t.done) { select(idx); break; }
+        }
       }
     }
     return true;
