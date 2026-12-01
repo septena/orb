@@ -1,0 +1,12 @@
+{
+  "description": "Config for the app's scripts/lint-row-anatomy.mjs (septena ADR 0068 §5), run by scripts/check-row-anatomy.sh. A Today tile is the orb's task row: it draws the checkbox from the app's registry/surfaces.json taskRow.box and nothing else. The Today sun and the faded box never apply: every tile is on Today, and a faded task leaves Today.",
+  "renderers": { "orb": ["src/face.cpp"] },
+  "gaps": [
+    { "platform": "orb", "ids": ["taskRow.box.today", "taskRow.box.faded"], "notApplicable": "Every tile is on Today, and a faded task leaves Today." }
+  ],
+  "retired": [
+    { "pattern": "cornerPulse", "reason": "The pulsing corner dot while an agent works (removed 2026-12-01). The dot is still on every platform." }
+  ],
+  "rawColor": {},
+  "rawColorAllow": []
+}
