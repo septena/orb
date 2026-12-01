@@ -611,10 +611,9 @@ static void drawDayRing(const Snapshot &s, uint32_t ms) {
   static const float CAL_IN = 151.3f, CAL_OUT = 157.7f;
   static const float CAL_HR = (CAL_OUT - CAL_IN) * 0.5f;
   static const float CAL_CAP = 1.2f;
-  static const uint16_t quietCol = rgb(0x1B, 0x1B, 0x1A);
-  static const uint16_t dayCol = rgb(0x2B, 0x2A, 0x28);
-  static const uint16_t elapsedQuietCol = rgb(0x25, 0x24, 0x22);
-  static const uint16_t elapsedDayCol = rgb(0x45, 0x43, 0x40);
+  static const uint16_t quietCol = rgb(0x18, 0x18, 0x17);
+  static const uint16_t dayCol = rgb(0x32, 0x31, 0x2E);
+  static const uint16_t elapsedDayCol = rgb(0x4C, 0x4A, 0x46);
   const float qFromMin = (float)s.quietFromH * 60.0f;
   const float qToMin = (float)s.quietToH * 60.0f;
   const bool checkQuiet = s.quietFromH != s.quietToH;
@@ -691,8 +690,7 @@ static void drawDayRing(const Snapshot &s, uint32_t ms) {
 
     uint16_t dst = fb[p.idx];
     if (trackAl > 0.0f) {
-      const uint16_t baseCol = isQuiet ? (isElapsed ? elapsedQuietCol : quietCol)
-                                       : (isElapsed ? elapsedDayCol : dayCol);
+      const uint16_t baseCol = isQuiet ? quietCol : (isElapsed ? elapsedDayCol : dayCol);
       dst = blend565(dst, baseCol, (uint8_t)lroundf(trackAl * 255.0f));
     }
     if (tickAl > 0.0f) {
