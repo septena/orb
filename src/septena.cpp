@@ -405,12 +405,15 @@ static Access ensureAccess() {
     Serial.println("auth: refreshed");
     return accessToken.length() ? ACCESS_OK : ACCESS_NET;
   }
-  if (code == 401 || code == 400) {
-    Serial.printf("auth: refresh refused (%d), signing out\n", code);
+  const char *err = d["error"] | "";
+  if (code == 401 && strcmp(err, "invalid_grant") == 0) {
+    Serial.println("auth: refresh refused (401 invalid_grant), signing out");
     saveRefresh("");
     accessToken = "";
     return ACCESS_SIGNED_OUT;
   }
+  // Any other refusal keeps the session (ADR 0040): the next fetch tries again.
+  if (code > 0) Serial.printf("auth: refresh failed (%d %s), keeping session\n", code, err[0] ? err : "-");
   return ACCESS_NET;
 }
 

@@ -35,7 +35,7 @@ revision socket (`/v1/tasks/live`) and deliberate-gesture verb routes in
 `backend/src/api/tasksRest.ts`. Sign-in is the device code flow
 (`/v1/auth/device/start` + `/poll`, ADR 0016): refresh token in NVS namespace
 `septena`, access token in RAM. A refresh is a rotation: the new refresh token
-is written before anything else. 401 on refresh means signed out, and the orb
+is written before anything else. 401 `invalid_grant` on refresh means signed out, and the orb
 shows a new code. The server host defaults to `SEPTENA_HOST` and can be
 overridden via NVS `septena.host`.
 
