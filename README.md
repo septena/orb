@@ -7,6 +7,10 @@ a round 466×466 display you can buy off the shelf, and talks to your account ov
 Wi-Fi. Each task is a tile on a ring. You see what is open, what you finished, and
 when an agent waits for you in Review.
 
+To buy the board, search for the exact name `ESP32-S3-Touch-AMOLED-1.75`, or see
+[where to get it](https://septena.app/orb#get-the-board): AliExpress, Amazon,
+Waveshare's store and shops in your country.
+
 The firmware is free and MIT licensed. The orb connects as a companion device on
 your account without taking a sync device slot.
 
@@ -166,6 +170,23 @@ namespace `septena`, key `host`) over TLS using the open Companion Snapshot API:
 
 Task notes are discarded during parsing; the orb keeps only titles, area names,
 dates, and review prompts in RAM.
+
+## Use another display
+
+The firmware builds for one board today. Two ways to run Septena on a different
+screen:
+
+- **Add your board to this firmware.** Everything board-specific sits behind a
+  `BOARD_*` flag: pins in `src/pin_config.h`, the panel in
+  `src/board_display.cpp`, touch and buttons in `src/board_input.cpp`, and a
+  build env in `platformio.ini`. Add your flag and env next to
+  `BOARD_ROUND_175`. Take every pin from the vendor's schematic or factory
+  example, never from a guess: a wrong pin can damage the board. The face is
+  drawn for a 466×466 round screen. Open an issue or a pull request with your
+  board's name and a link to its schematic.
+- **Build your own client.** Any device that speaks HTTPS can read the
+  [Companion API](#data--companion-api) below and show Today, Do and Review its
+  own way.
 
 ## Build, flash & state screenshots
 
