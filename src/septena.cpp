@@ -612,6 +612,23 @@ static void noteWaiting(const WaitKey *list, uint8_t listN) {
   Serial.printf("arrived: %u waiting, %s first\n", fresh, newest->question ? "a question" : "a review");
 }
 
+// The server's `added` seq is the task's current revision, so an edit or an
+// accept of a task added in the last 24 hours sends its event again. The ids
+// seen here keep that to one announcement per task.
+static const uint8_t ADDED_SEEN = 48;
+static char addedSeenIds[ADDED_SEEN][16] = {};
+static uint8_t addedSeenNext = 0;
+
+// True the first time this task's `added` event arrives.
+static bool firstAdded(const char *id) {
+  if (!id[0]) return true;
+  for (uint8_t i = 0; i < ADDED_SEEN; i++)
+    if (strncmp(addedSeenIds[i], id, sizeof(addedSeenIds[0]) - 1) == 0) return false;
+  strlcpy(addedSeenIds[addedSeenNext], id, sizeof(addedSeenIds[0]));
+  addedSeenNext = (uint8_t)((addedSeenNext + 1) % ADDED_SEEN);
+  return true;
+}
+
 static bool fetchSnapshot() {
   static bool eventBaseline = false;
   static uint32_t lastEventRev = 0;
@@ -707,9 +724,12 @@ static bool fetchSnapshot() {
   for (JsonObject ev : doc["events"].as<JsonArray>()) {
     const uint32_t seq = ev["seq"] | 0;
     if (seq > maxEvRev) maxEvRev = seq;
-    if (!eventBaseline || seq <= lastEventRev) continue;
     const char *kind = ev["kind"] | "";
-    if (strcmp(kind, "added") == 0) {
+    const bool added = strcmp(kind, "added") == 0;
+    const bool first = added && firstAdded(ev["taskId"] | "");   // the baseline fetch counts as seen
+    if (!eventBaseline || seq <= lastEventRev) continue;
+    if (added) {
+      if (!first) continue;
       const bool agent = strcmp(ev["actor"] | "", "agent") == 0;
       const char *name = agent ? (ev["actorName"] | "Claude") : "";
       if (!addedN) {
